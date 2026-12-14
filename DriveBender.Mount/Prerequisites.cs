@@ -47,7 +47,7 @@ internal static class Prerequisites {
     // nonsensically demanding FUSE on a Windows box
     if (OperatingSystem.IsWindows())
       return new(false, "WinFsp/Dokan",
-        "This dbmount is the non-Windows build and cannot mount on Windows — launch the net10.0-windows dbmount (rebuild the solution so both flavors exist).",
+        "This dbmount is the non-Windows build and cannot mount on Windows — launch the net11.0-windows dbmount (rebuild the solution so both flavors exist).",
         false, false);
 
     if (Linux.LinuxFuseMountHost.IsFuseAvailable())
@@ -85,7 +85,7 @@ internal static class Prerequisites {
       : (false, "The installer ran but WinFsp is still not detected — reopen the app and retry. If it persists, install manually from https://winfsp.dev.");
 #else
     if (OperatingSystem.IsWindows())
-      return (false, "This dbmount is the non-Windows build — there is nothing to install on Windows; launch the net10.0-windows dbmount instead.");
+      return (false, "This dbmount is the non-Windows build — there is nothing to install on Windows; launch the net11.0-windows dbmount instead.");
 
     // Linux: fuse3 is a system package, so run the distro's own installer directly. We probe absolute
     // paths (not just $PATH via `which`, which a sandboxed daemon may lack) across the major managers.

@@ -25,6 +25,14 @@ public sealed class BoxCloudStore : ICloudStore {
     this._rootPath = rootPath.Trim('/');
   }
 
+  /// <summary>A string as a JSON literal, quoted and escaped exactly as the serializer would.</summary>
+  private static string _JsonString(string value) {
+    using var buffer = new MemoryStream();
+    using (var writer = new Utf8JsonWriter(buffer))
+      writer.WriteStringValue(value);
+    return Encoding.UTF8.GetString(buffer.ToArray());
+  }
+
   private static DateTime _Utc(JsonElement element, string name)
     => element.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String
        && DateTimeOffset.TryParse(value.GetString(), CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var parsed)
@@ -128,8 +136,8 @@ public sealed class BoxCloudStore : ICloudStore {
 
   private static MultipartFormDataContent _UploadBody(string name, string? parentId, Stream content, long length) {
     var attributes = parentId == null
-      ? $"{{\"name\":{JsonSerializer.Serialize(name)}}}"
-      : $"{{\"name\":{JsonSerializer.Serialize(name)},\"parent\":{{\"id\":\"{parentId}\"}}}}";
+      ? $"{{\"name\":{_JsonString(name)}}}"
+      : $"{{\"name\":{_JsonString(name)},\"parent\":{{\"id\":\"{parentId}\"}}}}";
     var body = new MultipartFormDataContent {
       { new StringContent(attributes, Encoding.UTF8), "attributes" },
     };
@@ -160,7 +168,7 @@ public sealed class BoxCloudStore : ICloudStore {
   public void CreateFolder(string path) {
     var parentId = this._ResolveFolderId(CloudPath.GetParent(path))
                    ?? throw new CloudStorageException(CloudStorageError.NotFound, $"Parent folder missing for: {path}");
-    var payload = $"{{\"name\":{JsonSerializer.Serialize(CloudPath.GetName(path))},\"parent\":{{\"id\":\"{parentId}\"}}}}";
+    var payload = $"{{\"name\":{_JsonString(CloudPath.GetName(path))},\"parent\":{{\"id\":\"{parentId}\"}}}}";
     this._rest.SendJson(HttpMethod.Post, "folders", $"mkdir {path}", new StringContent(payload, Encoding.UTF8, "application/json"));
   }
 

@@ -9,7 +9,7 @@
 
 ### Namespace `Hawkynt.CloudStorage`
 
-[`CloudCaps`](#cloudcaps) · [`CloudEntry`](#cloudentry) · [`CloudMeta`](#cloudmeta) · [`CloudPath`](#cloudpath) · [`CloudStorageError`](#cloudstorageerror) · [`CloudStorageException`](#cloudstorageexception) · [`ICloudStore`](#icloudstore) · [`SyncBridge`](#syncbridge)
+[`CloudCaps`](#cloudcaps) · [`CloudEntry`](#cloudentry) · [`CloudMeta`](#cloudmeta) · [`CloudPath`](#cloudpath) · [`CloudStorageError`](#cloudstorageerror) · [`CloudStorageException`](#cloudstorageexception) · [`CloudStoreDefaults`](#cloudstoredefaults) · [`ICloudStore`](#icloudstore) · [`SyncBridge`](#syncbridge)
 
 #### `CloudCaps`
 
@@ -86,9 +86,19 @@ Inherits `Exception`. Implements `ISerializable`.
 | `CloudStorageException` | `CloudStorageException(CloudStorageError error, string message, Exception innerException = null)` | The single exception type stores raise, carrying a normalized `CloudStorageError`. |
 | `Error` | `CloudStorageError Error { get; }` |  |
 
+#### `CloudStoreDefaults`
+
+The fallback bodies of `ICloudStore`'s optional members, in terms of the whole-object ones. On frameworks with default interface members the interface calls these itself; on the others an implementation forwards to them.
+
+| Member | Signature | Summary |
+| --- | --- | --- |
+| `OpenReadRange` | `static Stream OpenReadRange(ICloudStore store, string path, long offset, long count)` | Fetches the whole object and slices it. A range that starts at or past the end yields an empty stream; one that overruns the end is truncated to what exists. |
+| `OpenRead` | `static Stream OpenRead(ICloudStore store, string path)` | Materialises the whole object and hands it back as a read-only stream. |
+| `Upload` | `static void Upload(ICloudStore store, string path, Stream content, long length = -1)` | Buffers the stream into a single array and uploads that. |
+
 #### `ICloudStore`
 
-The provider-neutral contract every remote endpoint offers: object transfer plus namespace primitives. Each provider implements this directly against its official SDK or REST surface — no meta/wrapper libraries. Paths are slash-separated and never rooted (no leading slash); the empty string is the store root. Implementations translate their native failures into `CloudStorageException` so callers depend on one error model. The streaming and range members carry WORKING default implementations in terms of the whole-object ones, so a provider is correct the moment it implements `Download` and `Upload`. What a provider gains by overriding them is declared in `Caps` — callers use that to decide between a cheap range request and a strategy that assumes whole-object transfers (caching an object once rather than per block).
+The provider-neutral contract every remote endpoint offers: object transfer plus namespace primitives. Each provider implements this directly against its official SDK or REST surface — no meta/wrapper libraries. Paths are slash-separated and never rooted (no leading slash); the empty string is the store root. Implementations translate their native failures into `CloudStorageException` so callers depend on one error model. The streaming and range members carry WORKING default implementations in terms of the whole-object ones, so a provider is correct the moment it implements `Download` and `Upload`. What a provider gains by overriding them is declared in `Caps` — callers use that to decide between a cheap range request and a strategy that assumes whole-object transfers (caching an object once rather than per block). .NET Framework and .NET Standard 2.0 have no default interface members, so there every member is abstract; an implementation forwards the ones it does not do natively to `CloudStoreDefaults`, which holds the same bodies.
 
 Implements `IDisposable`.
 

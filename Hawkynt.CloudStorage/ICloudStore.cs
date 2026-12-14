@@ -43,11 +43,19 @@ public enum CloudCaps {
 /// and <see cref="Upload(string, byte[])"/>. What a provider gains by overriding them is
 /// declared in <see cref="Caps"/> — callers use that to decide between a cheap range request and
 /// a strategy that assumes whole-object transfers (caching an object once rather than per block).
+///
+/// .NET Framework and .NET Standard 2.0 have no default interface members, so there every member
+/// is abstract; an implementation forwards the ones it does not do natively to
+/// <see cref="CloudStoreDefaults"/>, which holds the same bodies.
 /// </summary>
 public interface ICloudStore : IDisposable {
 
   /// <summary>What this provider does natively; the rest is emulated by the defaults below.</summary>
+#if NETCOREAPP3_0_OR_GREATER || NETSTANDARD2_1_OR_GREATER
   CloudCaps Caps => CloudCaps.None;
+#else
+  CloudCaps Caps { get; }
+#endif
 
   /// <summary>Establishes the connection when the protocol needs one; idempotent.</summary>
   void Connect();
@@ -65,7 +73,11 @@ public interface ICloudStore : IDisposable {
   /// Opens the object for reading as a stream. The default materialises the whole object first;
   /// a provider declaring <see cref="CloudCaps.StreamingDownload"/> streams it.
   /// </summary>
-  Stream OpenRead(string path) => new MemoryStream(this.Download(path), false);
+#if NETCOREAPP3_0_OR_GREATER || NETSTANDARD2_1_OR_GREATER
+  Stream OpenRead(string path) => CloudStoreDefaults.OpenRead(this, path);
+#else
+  Stream OpenRead(string path);
+#endif
 
   /// <summary>
   /// Reads <paramref name="count"/> bytes from <paramref name="offset"/>. A provider declaring
@@ -75,14 +87,11 @@ public interface ICloudStore : IDisposable {
   /// A range that starts at or past the end yields an empty stream; one that overruns the end is
   /// truncated to what exists — the same contract as reading a local file.
   /// </summary>
-  Stream OpenReadRange(string path, long offset, long count) {
-    var whole = this.Download(path);
-    if (offset >= whole.LongLength || count <= 0)
-      return new MemoryStream([], false);
-
-    var available = (int)Math.Min(count, whole.LongLength - offset);
-    return new MemoryStream(whole, (int)offset, available, false);
-  }
+#if NETCOREAPP3_0_OR_GREATER || NETSTANDARD2_1_OR_GREATER
+  Stream OpenReadRange(string path, long offset, long count) => CloudStoreDefaults.OpenReadRange(this, path, offset, count);
+#else
+  Stream OpenReadRange(string path, long offset, long count);
+#endif
 
   /// <summary>
   /// Uploads from a stream, overwriting. The default buffers it into a single array, which caps
@@ -90,11 +99,11 @@ public interface ICloudStore : IDisposable {
   /// declaring <see cref="CloudCaps.StreamingUpload"/> sends it in chunks and does neither.
   /// </summary>
   /// <param name="length">The content length when the caller knows it, else negative.</param>
-  void Upload(string path, Stream content, long length = -1) {
-    using var buffer = length is > 0 and <= int.MaxValue ? new MemoryStream((int)length) : new MemoryStream();
-    content.CopyTo(buffer);
-    this.Upload(path, buffer.ToArray());
-  }
+#if NETCOREAPP3_0_OR_GREATER || NETSTANDARD2_1_OR_GREATER
+  void Upload(string path, Stream content, long length = -1) => CloudStoreDefaults.Upload(this, path, content, length);
+#else
+  void Upload(string path, Stream content, long length = -1);
+#endif
 
   void DeleteFile(string path);
 
@@ -108,4 +117,36 @@ public interface ICloudStore : IDisposable {
 
   IEnumerable<CloudEntry> List(string folder);
 
+}
+
+/// <summary>
+/// The fallback bodies of <see cref="ICloudStore"/>'s optional members, in terms of the whole-object
+/// ones. On frameworks with default interface members the interface calls these itself; on the
+/// others an implementation forwards to them.
+/// </summary>
+public static class CloudStoreDefaults {
+
+  /// <summary>Materialises the whole object and hands it back as a read-only stream.</summary>
+  public static Stream OpenRead(ICloudStore store, string path) => new MemoryStream(store.Download(path), false);
+
+  /// <summary>
+  /// Fetches the whole object and slices it. A range that starts at or past the end yields an empty
+  /// stream; one that overruns the end is truncated to what exists.
+  /// </summary>
+  public static Stream OpenReadRange(ICloudStore store, string path, long offset, long count) {
+    var whole = store.Download(path);
+    if (offset >= whole.LongLength || count <= 0)
+      return new MemoryStream([], false);
+
+    var available = (int)Math.Min(count, whole.LongLength - offset);
+    return new MemoryStream(whole, (int)offset, available, false);
+  }
+
+  /// <summary>Buffers the stream into a single array and uploads that.</summary>
+  /// <param name="length">The content length when the caller knows it, else negative.</param>
+  public static void Upload(ICloudStore store, string path, Stream content, long length = -1) {
+    using var buffer = length is > 0 and <= int.MaxValue ? new MemoryStream((int)length) : new MemoryStream();
+    content.CopyTo(buffer);
+    store.Upload(path, buffer.ToArray());
+  }
 }

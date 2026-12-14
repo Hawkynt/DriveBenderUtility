@@ -15,6 +15,11 @@ namespace Hawkynt.CloudStorage.Stores;
 /// or with a service-account key.
 /// </summary>
 public sealed class GoogleDriveCloudStore : ICloudStore {
+#if !NETCOREAPP3_0_OR_GREATER && !NETSTANDARD2_1_OR_GREATER
+  // No default interface members here: the fallbacks this store does not replace, forwarded.
+  Stream ICloudStore.OpenRead(string path) => CloudStoreDefaults.OpenRead(this, path);
+  void ICloudStore.Upload(string path, Stream content, long length) => CloudStoreDefaults.Upload(this, path, content, length);
+#endif
 
   private const string _FOLDER_MIME = "application/vnd.google-apps.folder";
 

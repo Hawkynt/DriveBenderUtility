@@ -7,7 +7,7 @@ using Hawkynt.CloudStorage;
 using Hawkynt.CloudStorage.OAuth;
 using NUnit.Framework;
 
-namespace DivisonM.Vfs.Tests.Unit;
+namespace Hawkynt.CloudStorage.Tests;
 
 /// <summary>
 /// The "bring your own client id" OAuth2 machinery (installed-app authorization-code + PKCE
@@ -24,7 +24,11 @@ public class CloudStorageOAuthTests {
 
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) {
       this.LastRequest = request;
+#if NET5_0_OR_GREATER
       this.LastBody = request.Content == null ? null : await request.Content.ReadAsStringAsync(cancellationToken);
+#else
+      this.LastBody = request.Content == null ? null : await request.Content.ReadAsStringAsync();
+#endif
       var (status, body) = respond(request);
       return new(status) { Content = new StringContent(body) };
     }
@@ -138,6 +142,31 @@ public class CloudStorageOAuthTests {
 
     act.Should().Throw<CloudStorageException>()
       .Which.Error.Should().Be(CloudStorageError.AccessDenied);
+  }
+
+  [Test]
+  [Category("EdgeCase")]
+  public void Exchange_GivenResponseWithoutExpiry_WhenExchanged_ThenAnHourIsAssumed() {
+    var now = new DateTimeOffset(2026, 1, 1, 12, 0, 0, TimeSpan.Zero);
+    var handler = new StubHandler(_ => (HttpStatusCode.OK, """{"access_token":"AT"}"""));
+    var client = new OAuth2Client(new HttpClient(handler), () => now);
+
+    var token = client.RefreshAsync(_Config(), "RT").GetAwaiter().GetResult();
+
+    token.AccessToken.Should().Be("AT");
+    token.ExpiresAtUtc.Should().Be(now.AddHours(1));
+    token.TokenType.Should().Be("Bearer");
+  }
+
+  [Test]
+  [Category("Exception")]
+  public void Exchange_GivenJsonNullBody_WhenExchanged_ThenIoError() {
+    var handler = new StubHandler(_ => (HttpStatusCode.OK, "null"));
+    var client = new OAuth2Client(new HttpClient(handler));
+
+    var act = () => client.RefreshAsync(_Config(), "RT").GetAwaiter().GetResult();
+
+    act.Should().Throw<CloudStorageException>().Which.Error.Should().Be(CloudStorageError.IoError);
   }
 
 }

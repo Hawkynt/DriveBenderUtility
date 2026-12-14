@@ -21,7 +21,9 @@ internal sealed class OwnedStream(Stream inner, IDisposable owner, long length) 
 
   public override int Read(byte[] buffer, int offset, int count) => inner.Read(buffer, offset, count);
 
+#if NETCOREAPP2_1_OR_GREATER || NETSTANDARD2_1_OR_GREATER
   public override int Read(Span<byte> buffer) => inner.Read(buffer);
+#endif
 
   public override void Flush() {
   }

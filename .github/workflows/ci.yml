@@ -31,8 +31,8 @@ env:
 
 jobs:
   test:
-    # Legacy projects target net47 (.NET Framework) -- Windows runner only.
-    # The VFS engine tier (net10.0) is platform-agnostic and runs here too.
+    # Legacy projects target .NET Framework 4.8.1 -- Windows runner only.
+    # The VFS engine tier (net11.0) is platform-agnostic and runs here too.
     runs-on: windows-latest
     timeout-minutes: 20
     steps:
@@ -40,12 +40,12 @@ jobs:
         with:
           fetch-depth: 0
 
-      # net10.0 for DriveBender.Vfs / Mount; 8.x kept for the net47 tier
+      # .NET 11 for the applications and the engine; 10.x because the package suites also run on net10.0
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: |
-            8.x
             10.x
+            11.x
 
       - name: Stamp versions
         shell: bash
@@ -77,6 +77,14 @@ jobs:
           --configuration Release --no-build
           --logger "trx;LogFileName=vfs-tests.trx"
 
+      # The published package's own suite on every framework a Windows test host can load:
+      # net11.0, net10.0 and .NET Framework 4.8.1 (the netstandard2.0/net47 assets it runs there).
+      - name: Test (Hawkynt.CloudStorage, net11.0 + net10.0 + net481)
+        run: >
+          dotnet test Hawkynt.CloudStorage.Tests/Hawkynt.CloudStorage.Tests.csproj
+          --configuration Release --no-build
+          --logger "trx;LogFileName=cloudstorage-tests.trx"
+
 
       - name: Test (integration + e2e + known-flaky, allow-fail)
         continue-on-error: true
@@ -93,7 +101,7 @@ jobs:
       #
       # The package README must follow the house template, and its API reference must still match
       # the assembly just built. The template lives in RepositoryTemplate; nothing is copied here.
-      # This job has no OS matrix (it is windows-only for the net47 tier), so the step is
+      # This job has no OS matrix (it is windows-only for the net481 tier), so the step is
       # unconditional -- a matrix.os guard here would silently never run.
       - name: Check package READMEs
         if: ${{ !cancelled() }}
@@ -147,12 +155,14 @@ jobs:
 
       - uses: actions/setup-dotnet@v4
         with:
-          dotnet-version: 10.x
+          dotnet-version: |
+            10.x
+            11.x
 
       - name: Stamp versions
         run: perl .github/workflows/scripts/version.pl --stamp
 
-      # net47 is Windows-only, so only the portable engine tier is built here
+      # net481 is Windows-only, so only the portable engine tier is built here
       - name: Build
         run: dotnet build DriveBender.Vfs.Tests/DriveBender.Vfs.Tests.csproj --configuration Release
 
@@ -161,6 +171,22 @@ jobs:
           dotnet test DriveBender.Vfs.Tests/DriveBender.Vfs.Tests.csproj
           --configuration Release --no-build
           --logger "trx;LogFileName=vfs-tests-linux.trx"
+
+      - name: Test (Hawkynt.CloudStorage, net11.0 + net10.0)
+        run: >
+          dotnet test Hawkynt.CloudStorage.Tests/Hawkynt.CloudStorage.Tests.csproj
+          --configuration Release
+          --logger "trx;LogFileName=cloudstorage-tests-linux.trx"
+
+      # The package declares itself AOT-compatible: publish a consumer with Native AOT, fail on any
+      # trimming or AOT warning, then run it.
+      - name: Native AOT smoke test (Hawkynt.CloudStorage)
+        shell: bash
+        run: |
+          set -o pipefail
+          dotnet publish Hawkynt.CloudStorage.AotSmoke/Hawkynt.CloudStorage.AotSmoke.csproj -c Release -r linux-x64 -o aot-smoke 2>&1 | tee aot-publish.log
+          if grep -E 'warning (IL[0-9]+|IL[23][0-9]{3})' aot-publish.log; then echo "::error::Native AOT publish produced trimming/AOT warnings"; exit 1; fi
+          ./aot-smoke/Hawkynt.CloudStorage.AotSmoke
 
       - name: Publish failures as annotations
         if: always()
@@ -197,8 +223,8 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: |
-            8.x
             10.x
+            11.x
 
       - name: Stamp versions
         shell: bash
@@ -246,13 +272,13 @@ jobs:
 
       - name: Install Chromium for Playwright
         shell: pwsh
-        run: DriveBender.EndToEnd.Tests/bin/Release/net10.0/playwright.ps1 install chromium --with-deps
+        run: DriveBender.EndToEnd.Tests/bin/Release/net11.0/playwright.ps1 install chromium --with-deps
 
       - name: End-to-end tests
         shell: bash
         env:
           DBE2E_REQUIRE_DRIVER: '1'
-          DBMOUNT_EXE: ${{ github.workspace }}/DriveBender.Mount/bin/Release/net10.0-windows/dbmount.exe
+          DBMOUNT_EXE: ${{ github.workspace }}/DriveBender.Mount/bin/Release/net11.0-windows/dbmount.exe
         run: >
           dotnet test DriveBender.EndToEnd.Tests/DriveBender.EndToEnd.Tests.csproj
           --configuration Release --no-build
@@ -282,7 +308,9 @@ jobs:
 
       - uses: actions/setup-dotnet@v4
         with:
-          dotnet-version: 10.x
+          dotnet-version: |
+            10.x
+            11.x
 
       - name: Stamp versions
         run: perl .github/workflows/scripts/version.pl --stamp
@@ -299,19 +327,19 @@ jobs:
           ls -l /dev/fuse
           fusermount3 --version
 
-      # net47 is Windows-only, so only the portable projects are built here
+      # net481 is Windows-only, so only the portable projects are built here
       - name: Build
         run: |
-          dotnet build DriveBender.Mount/DriveBender.Mount.csproj --configuration Release --framework net10.0
+          dotnet build DriveBender.Mount/DriveBender.Mount.csproj --configuration Release --framework net11.0
           dotnet build DriveBender.EndToEnd.Tests/DriveBender.EndToEnd.Tests.csproj --configuration Release
 
       - name: Install Chromium for Playwright
-        run: pwsh DriveBender.EndToEnd.Tests/bin/Release/net10.0/playwright.ps1 install chromium --with-deps
+        run: pwsh DriveBender.EndToEnd.Tests/bin/Release/net11.0/playwright.ps1 install chromium --with-deps
 
       - name: End-to-end tests
         env:
           DBE2E_REQUIRE_DRIVER: '1'
-          DBMOUNT_EXE: ${{ github.workspace }}/DriveBender.Mount/bin/Release/net10.0/dbmount
+          DBMOUNT_EXE: ${{ github.workspace }}/DriveBender.Mount/bin/Release/net11.0/dbmount
         run: >
           dotnet test DriveBender.EndToEnd.Tests/DriveBender.EndToEnd.Tests.csproj
           --configuration Release --no-build
@@ -393,8 +421,8 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: |
-            8.x
             10.x
+            11.x
 
       - name: Stamp versions
         shell: bash
@@ -426,7 +454,7 @@ jobs:
         shell: bash
         env:
           DBE2E_REQUIRE_DRIVER: '1'
-          DBMOUNT_EXE: ${{ github.workspace }}/DriveBender.Mount/bin/Release/net10.0-windows/dbmount.exe
+          DBMOUNT_EXE: ${{ github.workspace }}/DriveBender.Mount/bin/Release/net11.0-windows/dbmount.exe
         run: >
           dotnet test DriveBender.EndToEnd.Tests/DriveBender.EndToEnd.Tests.csproj
           --configuration Release --no-build

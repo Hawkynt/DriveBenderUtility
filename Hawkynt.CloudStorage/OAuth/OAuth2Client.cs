@@ -1,6 +1,4 @@
-using System.Net.Http.Json;
 using System.Text.Json;
-using System.Text.Json.Serialization;
 using System.Web;
 
 namespace Hawkynt.CloudStorage.OAuth;
@@ -67,7 +65,7 @@ public sealed class OAuth2Client(HttpClient httpClient, Func<DateTimeOffset>? cl
     if (!response.IsSuccessful())
       throw new CloudStorageException(CloudStorageError.AccessDenied, $"OAuth token endpoint returned {(int)response.StatusCode}: {body}");
 
-    var token = JsonSerializer.Deserialize<TokenResponse>(body)
+    var token = TokenResponse.Parse(body)
                 ?? throw new CloudStorageException(CloudStorageError.IoError, "OAuth token endpoint returned an empty body");
 
     var expiresAt = this._clock() + TimeSpan.FromSeconds(token.ExpiresIn > 0 ? token.ExpiresIn : 3600);
@@ -75,10 +73,30 @@ public sealed class OAuth2Client(HttpClient httpClient, Func<DateTimeOffset>? cl
   }
 
   private sealed record TokenResponse {
-    [JsonPropertyName("access_token")] public string AccessToken { get; init; } = "";
-    [JsonPropertyName("refresh_token")] public string? RefreshToken { get; init; }
-    [JsonPropertyName("expires_in")] public long ExpiresIn { get; init; }
-    [JsonPropertyName("token_type")] public string? TokenType { get; init; }
+    public string AccessToken { get; init; } = "";
+    public string? RefreshToken { get; init; }
+    public long ExpiresIn { get; init; }
+    public string? TokenType { get; init; }
+
+    // Read from the document rather than through the reflection serializer, so the token exchange
+    // needs no runtime code generation (Native AOT, trimming) on any framework.
+    public static TokenResponse? Parse(string body) {
+      using var document = JsonDocument.Parse(body);
+      var root = document.RootElement;
+      return root.ValueKind switch {
+        JsonValueKind.Null => null,
+        JsonValueKind.Object => new() {
+          AccessToken = _String(root, "access_token") ?? "",
+          RefreshToken = _String(root, "refresh_token"),
+          ExpiresIn = root.TryGetProperty("expires_in", out var expires) && expires.ValueKind != JsonValueKind.Null ? expires.GetInt64() : 0,
+          TokenType = _String(root, "token_type"),
+        },
+        _ => throw new JsonException($"The token response is a JSON {root.ValueKind}, not an object."),
+      };
+    }
+
+    private static string? _String(JsonElement root, string name)
+      => root.TryGetProperty(name, out var value) && value.ValueKind != JsonValueKind.Null ? value.GetString() : null;
   }
 
 }

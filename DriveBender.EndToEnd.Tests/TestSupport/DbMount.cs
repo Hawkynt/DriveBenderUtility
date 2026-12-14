@@ -27,13 +27,13 @@ public static class DbMount {
   public static string Executable => _executable.Value;
 
   /// <summary>
-  /// The Windows build (<c>net10.0-windows</c>) is the only one that can mount on Windows; the
+  /// The Windows build (<c>net11.0-windows</c>) is the only one that can mount on Windows; the
   /// portable build is the one that can mount on Linux. CI sets DBMOUNT_EXE explicitly; locally we
   /// discover the right flavour under the mount project's output.
   /// </summary>
   private static string _Resolve() {
     var name = OperatingSystem.IsWindows() ? "dbmount.exe" : "dbmount";
-    var flavour = OperatingSystem.IsWindows() ? "net10.0-windows" : "net10.0";
+    var flavour = OperatingSystem.IsWindows() ? "net11.0-windows" : "net11.0";
     var tried = new List<string>();
 
     // A configured path may be RELATIVE — CI naturally writes it relative to the repository root,
