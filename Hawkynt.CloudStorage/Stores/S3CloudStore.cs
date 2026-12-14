@@ -8,6 +8,10 @@ namespace Hawkynt.CloudStorage.Stores;
 
 /// <summary>Amazon S3 (and S3-compatible) store over AWSSDK.S3.</summary>
 public sealed class S3CloudStore : ICloudStore {
+#if !NETCOREAPP3_0_OR_GREATER && !NETSTANDARD2_1_OR_GREATER
+  // No default interface members here: the fallbacks this store does not replace, forwarded.
+  void ICloudStore.Upload(string path, Stream content, long length) => CloudStoreDefaults.Upload(this, path, content, length);
+#endif
 
   private readonly IAmazonS3 _client;
   private readonly string _bucket;
@@ -95,7 +99,9 @@ public sealed class S3CloudStore : ICloudStore {
     public override long Length => response.ContentLength;
     public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
     public override int Read(byte[] buffer, int offset, int count) => this._inner.Read(buffer, offset, count);
+#if NETCOREAPP2_1_OR_GREATER || NETSTANDARD2_1_OR_GREATER
     public override int Read(Span<byte> buffer) => this._inner.Read(buffer);
+#endif
     public override void Flush() { }
     public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
     public override void SetLength(long value) => throw new NotSupportedException();

@@ -7,6 +7,11 @@ namespace Hawkynt.CloudStorage.Stores;
 
 /// <summary>Google Cloud Storage store over Google.Cloud.Storage.V1.</summary>
 public sealed class GcsCloudStore : ICloudStore {
+#if !NETCOREAPP3_0_OR_GREATER && !NETSTANDARD2_1_OR_GREATER
+  // No default interface members here: the fallbacks this store does not replace, forwarded.
+  Stream ICloudStore.OpenRead(string path) => CloudStoreDefaults.OpenRead(this, path);
+  void ICloudStore.Upload(string path, Stream content, long length) => CloudStoreDefaults.Upload(this, path, content, length);
+#endif
 
   private readonly StorageClient _client;
   private readonly string _bucket;

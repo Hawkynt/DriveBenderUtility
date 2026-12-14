@@ -10,6 +10,10 @@ namespace Hawkynt.CloudStorage.Stores;
 /// picked up without rebuilding the client.
 /// </summary>
 public sealed class DropboxCloudStore : ICloudStore {
+#if !NETCOREAPP3_0_OR_GREATER && !NETSTANDARD2_1_OR_GREATER
+  // No default interface members here: the fallbacks this store does not replace, forwarded.
+  Stream ICloudStore.OpenReadRange(string path, long offset, long count) => CloudStoreDefaults.OpenReadRange(this, path, offset, count);
+#endif
 
   private readonly DropboxClient _client;
   private readonly string _rootPath;

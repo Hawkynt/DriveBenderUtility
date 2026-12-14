@@ -7,6 +7,10 @@ namespace Hawkynt.CloudStorage.Stores;
 
 /// <summary>Azure Blob Storage store over Azure.Storage.Blobs.</summary>
 public sealed class AzureBlobCloudStore : ICloudStore {
+#if !NETCOREAPP3_0_OR_GREATER && !NETSTANDARD2_1_OR_GREATER
+  // No default interface members here: the fallbacks this store does not replace, forwarded.
+  void ICloudStore.Upload(string path, Stream content, long length) => CloudStoreDefaults.Upload(this, path, content, length);
+#endif
 
   private readonly BlobContainerClient _container;
   private readonly string _rootPrefix;
