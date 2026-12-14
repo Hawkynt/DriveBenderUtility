@@ -4,7 +4,7 @@
   (the desktop shell) on your PATH. The Windows counterpart of install.sh.
 
 .DESCRIPTION
-  Framework-dependent build: needs the .NET 10 SDK to build and the .NET 10
+  Framework-dependent build: needs the .NET 11 SDK to build and the .NET 11
   runtime to run (the SDK includes it). The desktop shell uses the WebView2
   runtime, which ships with Windows 11 and current Edge; this script warns if
   it is absent rather than forcing an install. Re-run any time to upgrade.
@@ -37,7 +37,7 @@ $LibDir = Join-Path $Prefix 'lib'
 
 # ---- 0. toolchain ---------------------------------------------------------
 if (-not (Get-Command dotnet -ErrorAction SilentlyContinue)) {
-  throw "The .NET SDK ('dotnet') is not on your PATH. Install .NET 10: https://dotnet.microsoft.com/download"
+  throw "The .NET SDK ('dotnet') is not on your PATH. Install .NET 11: https://dotnet.microsoft.com/download"
 }
 Say "Using .NET SDK $(dotnet --version)"
 
@@ -55,8 +55,8 @@ if ($webview2) {
 }
 
 # ---- 2. build & publish ----------------------------------------------------
-$MountTfm = 'net10.0-windows'   # Windows flavour of dbmount (WinFsp/Dokan)
-$AppTfm   = 'net10.0'
+$MountTfm = 'net11.0-windows'   # Windows flavour of dbmount (WinFsp/Dokan)
+$AppTfm   = 'net11.0'
 
 Say "Restoring packages"
 dotnet restore DriveBender.sln --nologo

@@ -48,7 +48,7 @@ public class WebUiEndToEndTests {
       // reasonable not to have it; in CI its absence means the job was mis-configured, and a
       // silently skipped UI suite looks exactly like a passing one.
       var message = $"Chromium is not available to Playwright on {DbMount.Platform}: {e.Message}. "
-                    + "Run `pwsh bin/Release/net10.0/playwright.ps1 install chromium`.";
+                    + "Run `pwsh bin/Release/net11.0/playwright.ps1 install chromium`.";
       if (DriverPrerequisite.Required)
         Assert.Fail(message + " DBE2E_REQUIRE_DRIVER=1 says this environment was supposed to be complete.");
 

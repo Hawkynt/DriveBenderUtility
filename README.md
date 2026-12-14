@@ -124,9 +124,11 @@ goes away.
 
 ### Prerequisites
 
-- **Build:** [.NET SDK 10](https://dotnet.microsoft.com/download). The engine,
-  backends, `dbmount` and the app are `net10.0`; `DriveBender.Core` also targets
-  `net47`/`netstandard2.0`. (Nothing needs Drive Bender installed — native pools
+- **Build:** [.NET SDK 11](https://dotnet.microsoft.com/download) (and the .NET 10
+  runtime to run the package tests on both). The engine, backends, `dbmount` and the
+  app are `net11.0`; `DriveBender.Core` targets `net47`/`netstandard2.0`, and the
+  `Hawkynt.CloudStorage` package everything from `net47`/`netstandard2.0` to `net11.0`.
+  (Nothing needs Drive Bender installed — native pools
   are auto-discovered if present.)
 - **To mount on Windows:** [**WinFsp**](https://winfsp.dev) *or*
   [**Dokan**](https://dokan-dev.github.io) — `dbmount` uses whichever is present
@@ -802,7 +804,7 @@ Command-line interface covering the full pool lifecycle:
 - Integrity checking and repair
 - Dry-run mode for safe operations
 
-### 🖥️ DriveBender.App *(net10.0)*
+### 🖥️ DriveBender.App *(net11.0)*
 The desktop GUI is a thin cross-platform **WebView shell** (Photino → WebView2 on
 Windows, WebKitGTK on Linux) that launches `dbmount serve` and hosts the same web
 UI the daemon serves — so the desktop app and a browser are the *same* animated,
@@ -816,7 +818,7 @@ Comprehensive test suite categorized as:
 - **Performance Tests**: Scalability and speed verification
 - **Regression Tests**: Backwards compatibility and bug prevention
 
-### ⚙️ DriveBender.Vfs *(net10.0)*
+### ⚙️ DriveBender.Vfs *(net11.0)*
 Platform-agnostic VFS/I/O engine towards live pool mounting
 (see `docs/PRD-PoolMount-Driver.md`):
 - **Pool manifests**: pools defined over arbitrary member paths — drive roots,
@@ -839,7 +841,7 @@ Platform-agnostic VFS/I/O engine towards live pool mounting
   safety switches that cannot be disabled, and a never-over-committed RAM ceiling
   for cache instances
 
-### 🌐 DriveBender.Backends *(net10.0)*
+### 🌐 DriveBender.Backends *(net11.0)*
 Members can be far more than local drives — any of these joins a pool as a
 whole-file capacity tier. The stores live in the standalone, provider-neutral
 **[`Hawkynt.CloudStorage`](Hawkynt.CloudStorage)** library (published to NuGet);
@@ -873,7 +875,7 @@ the engine journals around the gaps and never counts a remote copy toward
 store (Windows Credential Manager, or an owner-only file fallback) and are
 referenced from the manifest by `cred-ref:<name>` handle (`SEC-CRED`).
 
-### 🚀 DriveBender.Mount *(net10.0 / net10.0-windows, `dbmount`)*
+### 🚀 DriveBender.Mount *(net11.0 / net11.0-windows, `dbmount`)*
 CLI/daemon entry point for manifest pools:
 - `dbmount pool create|import|export|list|add-member|remove-member|adopt|repair-manifest`
   — members may be drive roots, subfolders, UNC shares, or any remote URI above
@@ -888,14 +890,14 @@ CLI/daemon entry point for manifest pools:
 - Non-destructive by contract: pre-existing folder content is never absorbed
   without `--force`, and folders owned by another pool are always refused
 
-### 🪟 DriveBender.Mount.Windows *(net10.0-windows)*
+### 🪟 DriveBender.Mount.Windows *(net11.0-windows)*
 The Windows platform adapters — thin callback translations over the engine's
 `IPoolFileSystem` contract (no pool logic in the adapter, `NFR-PORT`):
 - **WinFsp** (`winfsp.net`) — preferred, richer semantics
 - **Dokan** (`dokan-dotnet`, LGPL) — automatic fallback so no specific driver
   install is forced; `dbmount` picks whichever is present
 
-### 🐧 DriveBender.Mount.Linux *(net10.0)*
+### 🐧 DriveBender.Mount.Linux *(net11.0)*
 The **FUSE** platform adapter (`LTRData.FuseDotNet`, LGPL) plus a
 `mount.drivebender` fstab helper and a `drivebender-pool@.service` systemd
 template, so a manifest mounts natively at boot:
@@ -904,7 +906,7 @@ template, so a manifest mounts natively at boot:
 /etc/drivebenderutility/pools/media.json  /mnt/media  fuse.drivebender  defaults,_netdev  0 0
 ```
 
-### 🖥️ DriveBender.App *(net10.0)* & the web UI
+### 🖥️ DriveBender.App *(net11.0)* & the web UI
 The management daemon `dbmount serve` hosts a **dependency-free animated web
 dashboard** (127.0.0.1, per-session token): live capacity donuts, cache-hit and
 dirty meters, a hit-rate sparkline, a RAM→fast→capacity **tier topology with
@@ -912,7 +914,7 @@ animated flow lines**, per-member health tiles, and health/fix/restore actions,
 fed at 1 Hz over Server-Sent Events. `DriveBender.App` is the cross-platform
 desktop shell that hosts that same page in a native WebView.
 
-### 🧪 DriveBender.Vfs.Tests *(net10.0)*
+### 🧪 DriveBender.Vfs.Tests *(net11.0)*
 Headless engine suite: the whole VFS engine runs against in-memory fakes
 (`FakeVolumeIO`, `FakeHostEnvironment`) including fault injection — power loss,
 no-space, torn writes, offline members — so every safety invariant is testable

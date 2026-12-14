@@ -3,8 +3,8 @@
 # install.sh — build DriveBender, install its runtime dependency, and put the
 # 'dbmount' daemon/CLI and the 'drivebender' desktop shell on your $PATH.
 #
-# Linux and macOS. Framework-dependent build: needs the .NET 10 SDK to build
-# and the .NET 10 runtime to run (the SDK includes it). Re-run any time to
+# Linux and macOS. Framework-dependent build: needs the .NET 11 SDK to build
+# and the .NET 11 runtime to run (the SDK includes it). Re-run any time to
 # upgrade in place. Windows users: use install.ps1.
 #
 # Usage:
@@ -43,7 +43,7 @@ case "$(uname -s)" in
 esac
 
 # ---- 0. toolchain ----------------------------------------------------------
-command -v dotnet >/dev/null 2>&1 || die "the .NET SDK ('dotnet') is not on your PATH. Install .NET 10: https://dotnet.microsoft.com/download"
+command -v dotnet >/dev/null 2>&1 || die "the .NET SDK ('dotnet') is not on your PATH. Install .NET 11: https://dotnet.microsoft.com/download"
 say "Using $(dotnet --version) ($(command -v dotnet))"
 
 # ---- 1. runtime dependency: the WebView engine the desktop shell hosts -----
@@ -71,8 +71,8 @@ else
 fi
 
 # ---- 2. build & publish into the library dir -------------------------------
-MOUNT_TFM="net10.0"   # Linux/macOS flavour of dbmount (FUSE); Windows build is net10.0-windows
-APP_TFM="net10.0"
+MOUNT_TFM="net11.0"   # Linux/macOS flavour of dbmount (FUSE); Windows build is net11.0-windows
+APP_TFM="net11.0"
 
 say "Restoring packages"
 dotnet restore DriveBender.sln --nologo

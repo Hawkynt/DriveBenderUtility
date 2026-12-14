@@ -230,8 +230,8 @@ internal static class Program {
       if (!Directory.Exists(mountBin))
         continue;
 
-      // ONLY the build matching this OS is acceptable: dbmount is per-TFM (net10.0-windows
-      // carries the WinFsp/Dokan code, net10.0 the FUSE code). A wrong-flavor build must never
+      // ONLY the build matching this OS is acceptable: dbmount is per-TFM (net11.0-windows
+      // carries the WinFsp/Dokan code, net11.0 the FUSE code). A wrong-flavor build must never
       // launch — on Windows it would claim "FUSE is missing" — so a half-built repo (only the
       // other TFM present) surfaces as "dbmount not found" instead of a nonsense prereq.
       var wantsWindows = OperatingSystem.IsWindows();
