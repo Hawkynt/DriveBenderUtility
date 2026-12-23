@@ -256,6 +256,7 @@ Implements `IEquatable<PkcePair>`.
 | `Challenge` | `string Challenge { get; init; }` |  |
 | `Verifier` | `string Verifier { get; init; }` |  |
 | `Create` | `static PkcePair Create()` | Generates a fresh pair: a 32-byte random verifier and its S256 challenge, both base64url-encoded. |
+| `FromVerifier` | `static PkcePair FromVerifier(string verifier)` | The pair for a given verifier: its challenge is the base64url-encoded SHA-256 of the verifier's ASCII. |
 
 #### `StaticAccessTokenProvider`
 
