@@ -55,9 +55,14 @@
   <ItemGroup Condition="!$([MSBuild]::IsTargetFrameworkCompatible('$(TargetFramework)', 'net10.0'))">
     <!-- The BCL surface the older frameworks lack (polyfills; nothing on .NET 10 and later). -->
     <PackageReference Include="FrameworkExtensions.Backports" Version="1.0.0.1347" />
+    <!-- Lifted above the transitive 10.0.3, which CVE-2026-128145 (GHSA-jhxf-6qff-p2jg) reaches. -->
+    <PackageReference Include="System.Text.Json" Version="10.0.16" />
   </ItemGroup>
   <ItemGroup Condition="$([MSBuild]::GetTargetFrameworkIdentifier('$(TargetFramework)')) == '.NETFramework'">
     <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="1.0.3" PrivateAssets="all" />
+    <!-- Lifted above the transitive 10.0.10 and 10.0.7: CVE-2026-128145 and CVE-2026-133287 (GHSA-8965-ccpx-x224). -->
+    <PackageReference Include="Microsoft.Bcl.Cryptography" Version="10.0.16" />
+    <PackageReference Include="System.Net.Http.WinHttpHandler" Version="10.0.16" />
     <Reference Include="System.Net.Http" />
     <Reference Include="System.Web" />
     <!-- The SDK's implicit usings name System.Net.Http only for .NET (Core) and .NET Standard. -->
