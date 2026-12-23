@@ -51,10 +51,26 @@ public class CloudStorageOAuthTests {
   public void Pkce_GivenFreshPair_WhenCreated_ThenChallengeIsS256OfVerifier() {
     var pair = PkcePair.Create();
 
-    var expected = Base64Url.Encode(SHA256.HashData(Encoding.ASCII.GetBytes(pair.Verifier)));
-    pair.Challenge.Should().Be(expected);
+    pair.Challenge.Should().Be(PkcePair.FromVerifier(pair.Verifier).Challenge);
     pair.Verifier.Should().NotBe(PkcePair.Create().Verifier, "each pair carries fresh entropy");
     pair.Challenge.Should().NotContainAny("+", "/", "=");
+  }
+
+  [Test]
+  [Category("HappyPath")]
+  public void Pkce_GivenRfc7636AppendixBVerifier_WhenDerived_ThenChallengeMatchesTheRfc() {
+    // RFC 7636 Appendix B: the 32 verifier octets, their base64url form and its S256 challenge.
+    byte[] octets = [
+      116, 24, 223, 180, 151, 153, 224, 37, 79, 250, 96, 125, 216, 173, 187, 186,
+      22, 212, 37, 77, 105, 214, 191, 240, 91, 88, 5, 88, 83, 132, 141, 121,
+    ];
+
+    var verifier = Base64Url.Encode(octets);
+    var pair = PkcePair.FromVerifier(verifier);
+
+    verifier.Should().Be("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk");
+    pair.Verifier.Should().Be(verifier);
+    pair.Challenge.Should().Be("E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM");
   }
 
   [Test]

@@ -23,7 +23,7 @@ public sealed class LoopbackAuthorizer(OAuth2Client client, Action<string>? open
     var port = _FreeLoopbackPort();
     var redirectUri = $"http://127.0.0.1:{port}/";
     var pkce = PkcePair.Create();
-    var state = Base64Url.Encode(RandomNumberGenerator.GetBytes(16));
+    var state = Base64Url.Encode(PkcePair.RandomBytes(16));
 
     using var listener = new HttpListener();
     listener.Prefixes.Add(redirectUri);
