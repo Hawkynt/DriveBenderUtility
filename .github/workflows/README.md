@@ -27,10 +27,19 @@ regenerates is worse than no number, so it runs on the weekly cron or on an expl
 
 ## Where each target framework goes
 
-Most of the tree is `net10.0`. Two projects remain on `net47` — `DriveBender.Console` and the unit
-test assembly beside it — and `Hawkynt.CloudStorage` multi-targets `netstandard2.0;net47`.
+The applications — the app, `dbmount`, the engine and backends behind them, and their test suites —
+are `net11.0` (`net11.0-windows` for the Windows mount). `DriveBender.Console` builds for `net481`
+and `net11.0`, and the unit test assembly beside it for `net481`. `DriveBender.Core` stays
+`netstandard2.0;net47`.
 
-Publishing framework-dependent `net47` output needs the .NET Framework targeting pack, which exists
+The one NuGet package, `Hawkynt.CloudStorage`, targets every runtime its cloud SDKs still reach:
+`net11.0` down to `net5.0`, `netcoreapp3.1`, `netstandard2.1`, `netstandard2.0` and `net47`
+(FrameworkExtensions.Backports fills in what the older ones lack; .NET Framework 3.5 to 4.5 are out
+because the AWS, SSH.NET, FluentFTP and Google SDKs need 4.6.2 at the least). Its suite,
+`Hawkynt.CloudStorage.Tests`, runs on `net11.0` and `net10.0` on every runner and on `net481` on
+Windows.
+
+Publishing framework-dependent `net481` output needs the .NET Framework targeting pack, which exists
 only on Windows runners, so the Console artifact is built there. The driver work is not
 Windows-only: the pool mounts through WinFsp on Windows and FUSE on Linux, and both are exercised
 end to end on their own runners.
@@ -39,8 +48,8 @@ end to end on their own runners.
 
 | Artifact                                    | Produced by       | Runtime requirement           |
 |---------------------------------------------|-------------------|-------------------------------|
-| `DriveBender-Console-win-<version>.zip`     | release + nightly | .NET Framework 4.7            |
-| `DriveBender-App-win-<version>.zip`         | release + nightly | .NET 10 desktop runtime       |
+| `DriveBender-Console-win-<version>.zip`     | release + nightly | .NET Framework 4.8.1          |
+| `DriveBender-App-win-<version>.zip`         | release + nightly | .NET 11 desktop runtime       |
 
 Versions come from files rather than git tags: `scripts/version.pl` derives them from the commit
 count, so a checkout at any commit knows its own version without needing the tags fetched.

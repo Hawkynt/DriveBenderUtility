@@ -7,6 +7,10 @@ namespace Hawkynt.CloudStorage.Stores;
 
 /// <summary>SFTP store over SSH.NET; paths are rooted at the URI path.</summary>
 public sealed class SftpCloudStore : ICloudStore {
+#if !NETCOREAPP3_0_OR_GREATER && !NETSTANDARD2_1_OR_GREATER
+  // No default interface members here: the fallbacks this store does not replace, forwarded.
+  void ICloudStore.Upload(string path, Stream content, long length) => CloudStoreDefaults.Upload(this, path, content, length);
+#endif
 
   private readonly SftpClient _client;
   private readonly string _rootPath;

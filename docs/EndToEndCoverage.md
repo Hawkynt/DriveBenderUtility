@@ -7,7 +7,7 @@ real filesystem driver and a real browser.
 `.trx` results of the Windows and Linux CI jobs. Do not edit it by hand — a hand-kept matrix
 drifts the moment a test is added or starts failing, and then quietly misleads.
 
-Generated from run: [42322323897](https://github.com/Hawkynt/DriveBenderUtility/actions/runs/42322323897).
+Generated from run: [51298559707](https://github.com/Hawkynt/DriveBenderUtility/actions/runs/51298559707).
 
 251 scenarios — 231 passing on at least one target, 0 failing.
 

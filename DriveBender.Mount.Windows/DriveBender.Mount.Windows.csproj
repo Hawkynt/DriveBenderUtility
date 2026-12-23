@@ -1,6 +1,6 @@
 ﻿<Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <TargetFramework>net10.0-windows</TargetFramework>
+    <TargetFramework>net11.0-windows</TargetFramework>
     <Version>1.0.0</Version>
     <AssemblyTitle>DriveBender.Mount.Windows</AssemblyTitle>
     <Company>»SynthelicZ«</Company>

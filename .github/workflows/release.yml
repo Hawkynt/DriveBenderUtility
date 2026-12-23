@@ -50,9 +50,12 @@ jobs:
         with: { fetch-depth: 0 }
       - uses: actions/setup-dotnet@v4
         with:
-          dotnet-version: '10.x'
+          dotnet-version: |
+            10.x
+            11.x
 
-      # The cloud storage library is platform-agnostic (net10.0), so it packs and
+      # The cloud storage library is platform-agnostic (.NET Standard 2.0 up to net11.0, .NET Framework
+      # through reference packages), so it packs and
       # ships from the Linux runner independently of the Windows release artifacts.
       - name: Pack Hawkynt.CloudStorage
         run: >

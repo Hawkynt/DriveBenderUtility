@@ -1,9 +1,28 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <TargetFramework>net10.0</TargetFramework>
+    <!-- Every runtime the SDKs below still reach. .NET Framework stops at 4.7: AWSSDK.S3 4.x, SSH.NET,
+         FluentFTP and the Google libraries need 4.6.2 or .NET Standard 2.0 at the least, so 3.5, 4.0
+         and 4.5 cannot be served. Oldest first: the package README check documents the last one. -->
+    <TargetFrameworks>net47;netstandard2.0;netstandard2.1;netcoreapp3.1;net5.0;net6.0;net7.0;net8.0;net9.0;net10.0;net11.0</TargetFrameworks>
     <LangVersion>latest</LangVersion>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+
+  <PropertyGroup Condition="!$([MSBuild]::IsTargetFrameworkCompatible('$(TargetFramework)', 'net10.0'))">
+    <!-- netcoreapp3.1 and net5.0 to net9.0 are out of support. Building for them is the point, so the
+         SDK's end-of-life notice is silenced, as is the matching notice the Microsoft.Extensions and
+         System.* packages raise for a framework they were not tested on. -->
+    <NoWarn>$(NoWarn);NETSDK1138</NoWarn>
+    <SuppressTfmSupportBuildWarnings>true</SuppressTfmSupportBuildWarnings>
+    <!-- Backports redefines RuntimeHelpers on these frameworks to add the members they lack; the
+         compiler notes the pair once (CS1685) and takes the polyfill, which is what is wanted. -->
+    <NoWarn>$(NoWarn);CS1685</NoWarn>
+    <!-- Older frameworks carry no nullable annotations; the analysis runs on the annotated ones. -->
+    <Nullable Condition="!$([MSBuild]::IsTargetFrameworkCompatible('$(TargetFramework)', 'netcoreapp3.0')) AND '$(TargetFramework)' != 'netstandard2.1'">annotations</Nullable>
+  </PropertyGroup>
+  <PropertyGroup Condition="$([MSBuild]::IsTargetFrameworkCompatible('$(TargetFramework)', 'net7.0'))">
+    <IsAotCompatible>true</IsAotCompatible>
   </PropertyGroup>
 
   <!-- NuGet package metadata: published by the release CI to nuget.org -->
@@ -31,6 +50,23 @@
   <ItemGroup>
     <!-- PackageReadmeFile names the README inside the package; it does not put it there. -->
     <None Include="README.md" Pack="true" PackagePath="\" />
+  </ItemGroup>
+
+  <ItemGroup Condition="!$([MSBuild]::IsTargetFrameworkCompatible('$(TargetFramework)', 'net10.0'))">
+    <!-- The BCL surface the older frameworks lack (polyfills; nothing on .NET 10 and later). -->
+    <PackageReference Include="FrameworkExtensions.Backports" Version="1.0.0.1347" />
+    <!-- Lifted above the transitive 10.0.3, which CVE-2026-128145 (GHSA-jhxf-6qff-p2jg) reaches. -->
+    <PackageReference Include="System.Text.Json" Version="10.0.16" />
+  </ItemGroup>
+  <ItemGroup Condition="$([MSBuild]::GetTargetFrameworkIdentifier('$(TargetFramework)')) == '.NETFramework'">
+    <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="1.0.3" PrivateAssets="all" />
+    <!-- Lifted above the transitive 10.0.10 and 10.0.7: CVE-2026-128145 and CVE-2026-133287 (GHSA-8965-ccpx-x224). -->
+    <PackageReference Include="Microsoft.Bcl.Cryptography" Version="10.0.16" />
+    <PackageReference Include="System.Net.Http.WinHttpHandler" Version="10.0.16" />
+    <Reference Include="System.Net.Http" />
+    <Reference Include="System.Web" />
+    <!-- The SDK's implicit usings name System.Net.Http only for .NET (Core) and .NET Standard. -->
+    <Using Include="System.Net.Http" />
   </ItemGroup>
 
   <!-- Official first-party SDKs only — no wrapper/meta libraries -->

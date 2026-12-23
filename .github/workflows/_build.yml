@@ -1,11 +1,11 @@
 name: Build artifacts
 
-# Produces two zips (the Console is net47, which publishes only on a Windows runner):
+# Produces two zips (the Console is net481, which publishes only on a Windows runner):
 #   * DriveBender-Console-win-<version>.zip
 #   * DriveBender-App-win-<version>.zip
 #
 # .NET Framework builds don't support --self-contained / --runtime like modern
-# .NET; we publish the framework-dependent output which needs .NET Framework 4.7
+# .NET; we publish the framework-dependent output which needs .NET Framework 4.8.1
 # Runtime on the target machine.
 on:
   workflow_call:
@@ -41,8 +41,8 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: |
-            8.x
             10.x
+            11.x
 
       - uses: actions/setup-node@v4
         with: { node-version: '22' }
@@ -55,13 +55,13 @@ jobs:
         shell: bash
         run: perl .github/workflows/scripts/version.pl --stamp
 
-      - name: Publish Console (net47, framework-dependent)
-        run: dotnet publish DriveBender.Console/DriveBender.Console.csproj -c Release --output publish/console
+      - name: Publish Console (net481, framework-dependent)
+        run: dotnet publish DriveBender.Console/DriveBender.Console.csproj -c Release -f net481 --output publish/console
 
       # the desktop app (WebView shell) ships alongside dbmount, which it launches to serve the UI
-      - name: Publish App + dbmount (net10, framework-dependent)
+      - name: Publish App + dbmount (net11, framework-dependent)
         run: |
-          dotnet publish DriveBender.Mount/DriveBender.Mount.csproj -c Release -f net10.0-windows --output publish/app
+          dotnet publish DriveBender.Mount/DriveBender.Mount.csproj -c Release -f net11.0-windows --output publish/app
           dotnet publish DriveBender.App/DriveBender.App.csproj   -c Release --output publish/app
 
       - name: Package Console zip

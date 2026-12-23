@@ -1,6 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <TargetFramework>net47</TargetFramework>
+    <TargetFramework>net481</TargetFramework>
     <IsPackable>false</IsPackable>
     <AssemblyTitle>DriveBender Tests</AssemblyTitle>
     <Company>»SynthelicZ«</Company>
