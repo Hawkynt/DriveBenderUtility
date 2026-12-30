@@ -32,6 +32,12 @@ function ago(stamp) {
   return "· " + Math.floor(s / 3600) + "h ago";
 }
 
+// Exact ages for what stands still. Both stamps come from the daemon, so the browser's clock does not matter.
+let frameStamp = "";
+function secondsBefore(stamp) { return stamp && frameStamp ? Math.max(0, Math.round((Date.parse(frameStamp) - Date.parse(stamp)) / 1000)) : null; }
+function ageText(s) { return s < 60 ? `${s} s ago` : s < 3600 ? `${Math.floor(s / 60)} min ago` : s < 86400 ? `${Math.floor(s / 3600)} h ago` : `${Math.floor(s / 86400)} d ago`; }
+const STALE_SECONDS = 5; // frames and statistics come every second; older than this they are worth a word
+
 // The capacity ring is drawn as a disk platter: concentric tracks, a used-space arc on the rim, and
 // a sheen that turns with the pool's live throughput (see fx below). The spinning part carries the
 // pool id, so the rotation survives the 1 Hz re-render of the card's top zone.
@@ -182,7 +188,7 @@ function updateFlowmap(wrap, pool) {
   (m.memberLatencies || []).forEach(l => lat[l.memberId] = l.avgMs);
   pool.members.forEach(mm => {
     const t = st.latEls[mm.id];
-    if (t) t.textContent = !mm.online ? "offline" : lat[mm.id] != null ? lat[mm.id].toFixed(1) + " ms" : "";
+    if (t) t.textContent = mm.state === "silent" ? "no answer" : !mm.online ? "offline" : lat[mm.id] != null ? lat[mm.id].toFixed(1) + " ms" : "";
     // live fill level inside the node: used vs free of this storage's volume
     const f = st.fillEls[mm.id];
     if (f && mm.bytesTotal > 0) {
@@ -308,6 +314,7 @@ const MEMBER_STATES = {
   aging:     { title: "Aging — worth watching", note: "" },
   warning:   { title: "Degraded — plan a replacement", note: "" },
   failing:   { title: "FAILING — get the data off it", note: "" },
+  silent:    { title: "Not answering — left alone until it does", note: "" },
   detached:  { title: "Detached — this storage is not connected", note: "" },
   replacing: { title: "Being replaced — its data is moving to another disk", note: "" },
   unknown:   { title: "Health unknown — SMART could not be read", note: "" },
@@ -321,6 +328,9 @@ function memberStateOf(m) {
 /// A one-line reason for anything that is not plainly healthy, from the drive's own counters.
 function memberHealthNote(m) {
   const bits = [];
+  const seen = secondsBefore(m.lastSeenUtc);
+  if (m.state === "silent") return "not answering, " + (seen == null ? "not seen since the manager started" : "last seen " + ageText(seen));
+  if (m.state === "detached" && seen != null) return "not connected, last seen " + ageText(seen);
   if (m.pendingSectors > 0) bits.push(`${m.pendingSectors} sector(s) pending`);
   if (m.reallocatedSectors > 0) bits.push(`${m.reallocatedSectors} reallocated`);
   if (m.mediaErrors > 0) bits.push(`${m.mediaErrors} media error(s)`);
@@ -452,66 +462,104 @@ function limitsDialog(pool, m) {
   }, "Apply");
 }
 
+// A row's controls are built once and stay: replacing a node loses the focus, closes an open dropdown and
+// swallows a click between press and release. patchMemberRow refreshes what changes, on every frame.
 function memberRow(pool, m) {
   const row = el("div", "member");
-  const state = memberStateOf(m);
-  const meta = MEMBER_STATES[state];
-  // the tooltip carries the drive's own words: the model, and whatever smartctl actually said
-  const tip = [meta.title, m.model, m.healthDetail].filter(Boolean).join(" — ");
-  row.innerHTML = `<span class="status st-${state}" title="${esc(tip)}"></span>
-    <span>${esc(m.label || m.path)}</span>${m.network ? '<span class="badge info">remote</span>' : ""}`;
+  row._m = m;
+  row.append(el("span", "status"), el("span", "name"));
+  if (m.network) row.appendChild(el("span", "badge info", "remote"));
   if (pool.source === "manifest") {
     // live tier reconfiguration: switching the role reflows new writes immediately on a mounted pool
     const sel = el("select", "role-select");
-    sel.innerHTML = ROLES.map(r => `<option value="${r}" ${r === m.role ? "selected" : ""}>${r}</option>`).join("");
+    sel.innerHTML = ROLES.map(r => `<option value="${r}">${r}</option>`).join("");
     sel.title = "Change this storage's tier: landing = fast intake that drains to capacity; readonly = no new data";
     sel.onchange = async () => {
       if (!await op(`/api/pool/member-role?pool=${pool.id}&member=${encodeURIComponent(m.id)}&role=${sel.value}`))
-        sel.value = m.role; // rejected — snap back
+        sel.value = row._m.role; // rejected — snap back
     };
     row.appendChild(sel);
-  } else
-    row.appendChild(el("span", "role", m.role));
-  if (pool.source === "manifest") {
     const limits = el("button", "small", "limits");
     limits.title = "How hard the pool may work this storage — throughput and time limits, per kind of work";
-    limits.onclick = () => limitsDialog(pool, m);
+    limits.onclick = () => limitsDialog(row._pool, row._m);
     row.appendChild(limits);
-  }
+  } else
+    row.appendChild(el("span", "role"));
 
   const scatter = el("button", "small danger", "remove");
   scatter.title = "Scatter this member's data to the others, then remove it";
   scatter.onclick = async () => {
     // scattering moves every byte the member holds onto the survivors — as long as the data
     // takes, so it runs as a cancellable job with live progress rather than a 30-minute request
-    if (!confirm(`Remove member "${m.label || m.path}"? Its data is scattered to the other members first.`))
+    const name = row._m.label || row._m.path;
+    if (!confirm(`Remove member "${name}"? Its data is scattered to the other members first.`))
       return;
 
     const j = await runJobWithProgress("Removing storage",
-      `Scattering ${m.label || m.path} onto the remaining members…`,
+      `Scattering ${name} onto the remaining members…`,
       await post(`/api/pool/remove-member?pool=${pool.id}&member=${encodeURIComponent(m.id)}`));
     if (!j.ok)
       alert("Failed: " + (j.error || ""));
   };
   row.appendChild(scatter);
+  return row;
+}
+
+function patchMemberRow(row, pool, m) {
+  row._pool = pool;
+  row._m = m;
+  const state = memberStateOf(m);
+  const meta = MEMBER_STATES[state];
+  const dot = row.querySelector(".status"), name = row.querySelector(".name");
+  // the tooltip carries the drive's own words: the model, and whatever smartctl actually said
+  const tip = [meta.title, m.model, m.healthDetail].filter(Boolean).join(" — ");
+  if (dot.className !== "status st-" + state) dot.className = "status st-" + state;
+  if (dot.title !== tip) dot.title = tip;
+  const shown = m.label || m.path;
+  if (name.textContent !== shown) name.textContent = shown;
+
+  const sel = row.querySelector(".role-select"), role = row.querySelector(".role");
+  if (sel && sel !== document.activeElement && sel.value !== m.role) sel.value = m.role; // not while somebody is choosing
+  if (role && role.textContent !== m.role) role.textContent = m.role;
 
   // why it is not green, in the drive's own numbers — only when there is something to say, so a
   // healthy pool stays quiet and an operator's eye is drawn to the row that changed
   const note = memberHealthNote(m);
-  if (state !== "healthy" && (note || state === "replacing" || state === "detached")) {
-    const severity = state === "failing" ? "bad" : state === "warning" || state === "aging" ? "warn" : "";
-    row.appendChild(el("div", "healthnote " + severity, esc(note || meta.title)));
+  const say = state !== "healthy" && (note || state === "replacing" || state === "detached") ? note || meta.title : "";
+  let line = row.querySelector(".healthnote");
+  if (!say) { if (line) line.remove(); }
+  else {
+    const cls = "healthnote " + (state === "failing" ? "bad" : state === "warning" || state === "aging" || state === "silent" ? "warn" : "");
+    if (!line) { line = el("div"); row.insertBefore(line, row.querySelector(".fillbar")); }
+    if (line.className !== cls) line.className = cls;
+    if (line.textContent !== say) line.textContent = say;
   }
 
-  // fill level: how full this storage's volume is (used vs free)
-  if (m.bytesTotal > 0) {
-    const used = m.bytesTotal - m.bytesFree;
-    const frac = used / m.bytesTotal;
-    row.appendChild(el("div", "fillbar", // used = dodgerblue, free = white — a glanceable gauge
-      `<span style="width:${Math.min(100, Math.round(frac * 100))}%"></span>
-       <i>${fmtBytes(used)} used · ${fmtBytes(m.bytesFree)} free</i>`));
+  // fill level: how full this storage's volume is (used = dodgerblue, free = white — a glanceable gauge)
+  let bar = row.querySelector(".fillbar");
+  if (!(m.bytesTotal > 0)) { if (bar) bar.remove(); return; }
+  if (!bar) { bar = el("div", "fillbar", "<span></span> <i></i>"); row.appendChild(bar); }
+  const used = m.bytesTotal - m.bytesFree;
+  const width = Math.min(100, Math.round(used / m.bytesTotal * 100)) + "%";
+  const text = `${fmtBytes(used)} used · ${fmtBytes(m.bytesFree)} free${state === "silent" ? " when last seen" : ""}`;
+  const fill = bar.querySelector("span"), label = bar.querySelector("i");
+  if (fill.style.width !== width) fill.style.width = width;
+  if (label.textContent !== text) label.textContent = text;
+}
+
+// rows are matched to members by id and shape; only a member that came, went or changed its kind gets a new one
+function patchMembers(box, pool) {
+  const rows = new Map([...box.children].map(r => [r._key, r]));
+  let at = box.firstElementChild;
+  for (const m of pool.members || []) {
+    const key = `${m.id}|${pool.source}|${m.network}`;
+    let row = rows.get(key);
+    rows.delete(key);
+    if (!row) { row = memberRow(pool, m); row._key = key; }
+    patchMemberRow(row, pool, m);
+    if (row === at) at = at.nextElementSibling; else box.insertBefore(row, at);
   }
-  return row;
+  rows.forEach(r => r.remove());
 }
 
 let cardsShown = 0;
@@ -535,8 +583,10 @@ function patchCard(c, pool) {
     top = el("div", "card-top");
     fm = el("div", "flowmap-wrap");
     bottom = el("div", "card-bottom");
+    bottom.append(el("div", "members"), el("div", "card-info"), el("div", "actions"));
     c.append(top, fm, bottom);
   }
+  c._pool = pool; // the buttons below outlive this frame, so they ask for the pool as it is when pressed
 
   c.classList.toggle("degraded", !!pool.degraded);
   c.classList.toggle("spun-up", !!pool.mounted);
@@ -546,6 +596,9 @@ function patchCard(c, pool) {
   // an unmounted pool shows a hint where the stats will appear
   const m = pool.metrics || (pool.mounted ? {} : null);
   const hist = history.get(pool.id) || [];
+  const statsAge = pool.mounted && pool.metrics ? secondsBefore(pool.metrics.stampUtc) : null;
+  const stale = statsAge != null && statsAge >= STALE_SECONDS
+    ? `<div class="statsage" title="The pool's own process has not reported since; it may be waiting for a drive">⏱ statistics from ${ageText(statsAge)}</div>` : "";
 
   const topHtml = `
     <h2>${esc(pool.name)} ${health} ${mountBadge}</h2>
@@ -557,6 +610,7 @@ function patchCard(c, pool) {
         <div>of <b>${fmtBytes(pool.bytesTotal)}</b></div>
       </div>
     </div>
+    ${stale}
     ${m ? `<div class="meters">
       <div class="meter"><div class="label"><span>Cache hit</span><span>${Math.round((m.cacheHitRate||0)*100)}%</span></div>
         <div class="bar hit"><span style="width:${Math.round((m.cacheHitRate||0)*100)}%"></span></div></div>
@@ -586,38 +640,45 @@ function patchCard(c, pool) {
   const legendHtml = shownStates.length === 0 ? "" : `<div class="legend">${
     shownStates.map(x => `<span><i class="status st-${x}"></i>${esc(MEMBER_STATES[x].title)}</span>`).join("")}</div>`;
 
-  const bottomHtml = `
-    <div class="members"></div>
+  patchMembers(bottom.querySelector(".members"), pool);
+
+  const infoHtml = `
     ${legendHtml}
     ${pool.warnings && pool.warnings.length ? `<div class="warnings">${pool.warnings.map(w => "<div>⚠ " + esc(w) + "</div>").join("")}</div>` : ""}
     ${m ? `<div class="activity">${(m.activity && m.activity.length ? m.activity.slice(0,10).map(a => {
       const icon = ({Read:"📖",Write:"✍️",Drain:"⬇️",Duplicate:"🔁",Rebalance:"⚖️",RemoteTransfer:"☁️",CacheAdmit:"📥",CacheEvict:"📤",Recovery:"🩹",Scrub:"🔬",TrashMove:"🗑️"})[a.kind] || "•";
       const move = a.from || a.to ? ` <span class="mv">${esc(a.from || "?")} → ${esc(a.to || "?")}</span>` : "";
       return `<div>${icon} ${esc(a.kind)} <b>${esc(a.path||"")}</b> ${a.bytes?fmtBytes(a.bytes):""}${move} ${a.reason?`<span class="rsn">${esc(a.reason)}</span>`:""} <span class="age">${ago(a.stamp)}</span></div>`;
-    }).join("") : '<div class="rsn">no activity yet — reads, writes, drains and duplications appear here live</div>')}</div>` : ""}
-    <div class="actions"></div>`;
+    }).join("") : '<div class="rsn">no activity yet — reads, writes, drains and duplications appear here live</div>')}</div>` : ""}`;
 
-  if (c._bottomHtml === bottomHtml)
-    return; // nothing below the flow map changed — keep the existing nodes (and any open dropdown)
+  if (c._infoHtml !== infoHtml) {
+    bottom.querySelector(".card-info").innerHTML = infoHtml;
+    c._infoHtml = infoHtml;
+  }
 
-  bottom.innerHTML = bottomHtml;
-  c._bottomHtml = bottomHtml;
+  patchActions(c, bottom.querySelector(".actions"));
+}
 
-  const memberBox = bottom.querySelector(".members");
-  pool.members.forEach(mem => memberBox.appendChild(memberRow(pool, mem)));
+// The buttons change only with what can be done to the pool, so a press is never lost to a refresh.
+function patchActions(c, actions) {
+  const key = `${!!c._pool.mounted}|${c._pool.source}`;
+  if (c._actionsKey === key)
+    return;
 
-  const actions = bottom.querySelector(".actions");
+  c._actionsKey = key;
+  actions.innerHTML = "";
+  const pool = c._pool; // for what does not change while these buttons stand: id, source, whether it is mounted
   const add = (label, cls, fn) => { const b = el("button", cls, label); b.onclick = fn; actions.appendChild(b); };
   if (pool.mounted)
     add("Unmount", "", () => op("/api/pool/unmount?pool=" + pool.id));
   else
-    add("Mount", "primary", () => mountPool(pool));
-  add("Browse", "", () => browseDialog(pool, ""));
-  add("Recycle bin", "", () => trashDialog(pool));
+    add("Mount", "primary", () => mountPool(c._pool));
+  add("Browse", "", () => browseDialog(c._pool, ""));
+  add("Recycle bin", "", () => trashDialog(c._pool));
   if (pool.mounted)
-    add("Snapshots", "", () => snapshotDialog(pool));
-  add("Health", "", () => healthDialog(pool, false));
-  add("Fix", "", () => healthDialog(pool, true));
+    add("Snapshots", "", () => snapshotDialog(c._pool));
+  add("Health", "", () => healthDialog(c._pool, false));
+  add("Fix", "", () => healthDialog(c._pool, true));
   add("Restore", "", async () => {
     // restore rebuilds every missing copy — minutes on a large pool, so it runs as a job
     const j = await awaitJob(await post("/api/restore?pool=" + pool.id));
@@ -626,21 +687,22 @@ function patchCard(c, pool) {
     else
       alert("Failed: " + (j.error || ""));
   });
-  add("Add member", "", () => addMemberDialog(pool));
+  add("Add member", "", () => addMemberDialog(c._pool));
   if (pool.source === "manifest")
-    add("Duplication", "", () => duplicationDialog(pool));
+    add("Duplication", "", () => duplicationDialog(c._pool));
   if (pool.source === "manifest")
-    add("Settings", "", () => settingsDialog(pool));
+    add("Settings", "", () => settingsDialog(c._pool));
   if (pool.source === "manifest")
-    add("Forget", "", () => confirm(`Remove "${pool.name}" from this machine's list? Data and on-disk markers are kept — the pool can be restored or re-imported later.`) && op("/api/pool/forget?pool=" + pool.id));
-  add("Delete", "danger", () => confirm(`Delete pool "${pool.name}"? The manifest is removed; your files are kept on disk.`) && op("/api/pool/delete?pool=" + pool.id));
+    add("Forget", "", () => confirm(`Remove "${c._pool.name}" from this machine's list? Data and on-disk markers are kept — the pool can be restored or re-imported later.`) && op("/api/pool/forget?pool=" + pool.id));
+  add("Delete", "danger", () => confirm(`Delete pool "${c._pool.name}"? The manifest is removed; your files are kept on disk.`) && op("/api/pool/delete?pool=" + pool.id));
   add("Purge", "danger", async () => {
     // purge erases every member's data — as long as the array is large, so it runs as a
     // cancellable job instead of holding the request (and the browser) open for all of it
-    if (prompt(`PURGE wipes all data in "${pool.name}". Type the pool name to confirm:`) !== pool.name)
+    const name = c._pool.name;
+    if (prompt(`PURGE wipes all data in "${name}". Type the pool name to confirm:`) !== name)
       return;
 
-    const j = await runJobWithProgress("Purging pool", `Erasing all data in ${pool.name}…`,
+    const j = await runJobWithProgress("Purging pool", `Erasing all data in ${name}…`,
       await post("/api/pool/purge?pool=" + pool.id));
     if (!j.ok)
       alert("Failed: " + (j.error || ""));
@@ -1414,7 +1476,12 @@ async function checkPrereqs() {
 function render(data) {
   const container = document.getElementById("pools");
   const pools = data.pools || [];
-  document.getElementById("empty").hidden = pools.length > 0;
+  frameStamp = data.stampUtc || "";
+  const empty = document.getElementById("empty");
+  if (!empty._none) empty._none = empty.innerHTML;
+  const says = data.looking ? "Looking for pools on this machine's drives…" : empty._none; // not "none" before the drives were asked
+  if (empty.innerHTML !== says) empty.innerHTML = says;
+  empty.hidden = pools.length > 0;
   const seen = new Set();
   for (const pool of pools) {
     seen.add(pool.id);
@@ -1570,7 +1637,8 @@ function folderPicker(onPick) {
     listBox.innerHTML = "";
     if (cur) { const up = el("div", "fp-item", "⬆ .."); up.onclick = () => load(d.parent || ""); listBox.appendChild(up); }
     (d.dirs || []).forEach(x => { const it = el("div", "fp-item", "📁 " + esc(x.name)); it.onclick = () => load(x.path); listBox.appendChild(it); });
-    if (cur && !(d.dirs || []).length) listBox.appendChild(el("div", "fp-empty", "(no subfolders)"));
+    if (d.error) listBox.appendChild(el("div", "fp-empty", "⚠ " + esc(d.error)));
+    else if (cur && !(d.dirs || []).length) listBox.appendChild(el("div", "fp-empty", "(no subfolders)"));
   }
   load("");
   showModal("Select folder", body, async () => {
@@ -1630,9 +1698,16 @@ setInterval(checkPrereqs, 15000);
 function connect() {
   const es = new EventSource("/api/stream?token=" + encodeURIComponent(token));
   const dot = document.getElementById("live-dot"), text = document.getElementById("live-text");
-  es.onopen = () => { dot.className = "dot on"; text.textContent = "live"; };
-  es.onmessage = e => { try { render(JSON.parse(e.data)); } catch (_) {} };
-  es.onerror = () => { dot.className = "dot"; text.textContent = "reconnecting…"; };
+  let lastFrame = Date.now(), connected = false;
+  const show = (cls, says) => { if (dot.className !== cls) dot.className = cls; if (text.textContent !== says) text.textContent = says; };
+  es.onopen = () => { connected = true; lastFrame = Date.now(); show("dot on", "live"); };
+  es.onmessage = e => { lastFrame = Date.now(); show("dot on", "live"); try { render(JSON.parse(e.data)); } catch (x) { console.error(x); } };
+  es.onerror = () => { connected = false; show("dot", "reconnecting…"); };
+  // an open connection is not a live one: the daemon's pings keep it up without reaching onmessage
+  setInterval(() => {
+    const quiet = Math.floor((Date.now() - lastFrame) / 1000);
+    if (connected && quiet >= STALE_SECONDS) show("dot stale", `no update for ${quiet} s`);
+  }, 1000);
 }
 
 // initial paint, then live stream

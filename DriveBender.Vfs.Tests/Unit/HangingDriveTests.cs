@@ -1,4 +1,6 @@
 using System.Diagnostics;
+using DivisonM.Backends;
+using DivisonM.Mount;
 using DivisonM.Vfs;
 using DivisonM.Vfs.Tests.TestSupport;
 using FluentAssertions;
@@ -124,20 +126,154 @@ public class HangingDriveTests {
   }
 
   [Test]
+  [Category("EdgeCase")]
+  public void Host_GivenTwoCallsHangAndOneReturns_ThenTheDriveIsStillLeftAlone() {
+    using var first = new ManualResetEventSlim();
+    using var second = new ManualResetEventSlim();
+    var patience = new Patience(_PATIENCE);
+    Task.WaitAll([.. new[] { first, second }.Select(gate => Task.Run(() => {
+      var ask = () => patience.Ask("drive", () => { gate.Wait(); return 1; });
+      ask.Should().Throw<DriveSilentException>();
+    }))]);
+
+    first.Set();
+    Thread.Sleep(_PATIENCE);
+    var asked = false;
+    var third = () => patience.Ask("drive", () => asked = true);
+
+    third.Should().Throw<DriveSilentException>("a write still out could land after a newer one");
+    asked.Should().BeFalse();
+    second.Set();
+  }
+
+  [Test]
+  [Category("Performance")]
+  public void Roll_GivenSeveralDrivesHang_ThenTheyCostOneWaitAndAreNotAskedAgain() {
+    using var gate = new ManualResetEventSlim();
+    var calls = 0;
+    var roll = new DriveRoll(name => {
+      if (!name.StartsWith("hung", StringComparison.Ordinal))
+        return name != "empty";
+
+      Interlocked.Increment(ref calls);
+      gate.Wait();
+      return true;
+    }, TimeSpan.FromMilliseconds(400));
+    string[] drives = ["a", "hung1", "hung2", "hung3", "hung4", "hung5", "empty", "b"];
+
+    var watch = Stopwatch.StartNew();
+    roll.Call(drives).Should().Equal("a", "b");
+    watch.Elapsed.Should().BeLessThan(TimeSpan.FromMilliseconds(1600), "five hung drives cost one wait, not five");
+
+    roll.Call(drives).Should().Equal("a", "b");
+    calls.Should().Be(5, "a drive whose probe is still out is not asked again");
+
+    gate.Set();
+    watch.Restart();
+    while (roll.Call(drives).Count < 7 && watch.Elapsed < TimeSpan.FromSeconds(10))
+      Thread.Sleep(10);
+    roll.Call(drives).Should().Equal("a", "hung1", "hung2", "hung3", "hung4", "hung5", "b");
+  }
+
+  [Test]
+  [Category("Exception")]
+  public void Roll_GivenADriveFails_ThenItIsLeftOutAndTheOthersAreNot()
+    => new DriveRoll(name => name == "bad" ? throw new IOException("gone") : true, _PATIENCE).Call(["a", "bad", "b"]).Should().Equal("a", "b");
+
+  private sealed class SlowRemote(ManualResetEventSlim gate) : IVolumeIOBackend, IRemoteMemberResolver {
+    private readonly FakeVolumeIO _volume = new(Guid.NewGuid(), "remote", "REMOTE", 1L << 20);
+    public int Calls;
+    public string Scheme => "ftp";
+    public BackendCaps Caps => this._volume.Caps;
+
+    public IVolumeIO Open(MemberDescriptor member, ICredentialResolver? credentials) {
+      Interlocked.Increment(ref this.Calls);
+      if (member.DisplayName == "slow")
+        gate.Wait();
+
+      return this._volume;
+    }
+
+    public bool CanResolve(PoolMemberDefinition definition) => MemberSchemes.IsRemoteMember(definition);
+    public PoolMember Resolve(PoolManifest manifest, PoolMemberDefinition definition) {
+      this.Open(new(definition.MemberId, definition.Label!, definition.Path, null), null);
+      return new(definition.MemberId, definition.Path, "REMOTE", definition.Role, true, 0) { Network = true };
+    }
+  }
+
+  private static PoolMemberDefinition _Remote(string label) => new() { MemberId = Guid.NewGuid(), Path = $"ftp://{label}/pool", Label = label };
+
+  [Test]
+  [Category("Exception")]
+  public void Resolve_GivenARemoteDoesNotAnswer_ThenOnlyItIsSilentAndItIsAskedOnce() {
+    using var gate = new ManualResetEventSlim();
+    var remote = new SlowRemote(gate);
+    var resolver = new MemberResolver(this._host, this._store, remoteResolver: new PatientRemoteResolver(remote, _PATIENCE));
+    var pool = this._pool with { Members = [_Remote("slow"), _Remote("quick")] };
+
+    for (var round = 0; round < 3; ++round)
+      resolver.ResolveAll(pool).Select(m => (m.Online, m.Answers, m.Network)).Should().Equal((false, false, true), (true, true, true));
+
+    remote.Calls.Should().Be(1 + 3, "the silent one is left alone until its first call is back");
+    gate.Set();
+  }
+
+  [Test]
+  [Category("Exception")]
+  public void OpenVolume_GivenOneRemoteIsStillConnecting_ThenAnotherOneOpens() {
+    using var gate = new ManualResetEventSlim();
+    var registry = new BackendRegistry();
+    registry.Register(new SlowRemote(gate));
+    using var resolver = new BackendMemberResolver(registry, new CredentialStore(this._fake));
+    var connecting = Task.Run(() => resolver.OpenVolume(_Remote("slow")));
+    Thread.Sleep(_PATIENCE);
+
+    Task.Run(() => resolver.OpenVolume(_Remote("quick"))).Wait(TimeSpan.FromSeconds(10)).Should().BeTrue("a slow remote holds up nobody else");
+
+    gate.Set();
+    connecting.Wait(TimeSpan.FromSeconds(10)).Should().BeTrue();
+  }
+
+  private static T _Await<T>(LatestKnown<T> latest, Func<T, bool> wanted) where T : notnull {
+    var watch = Stopwatch.StartNew();
+    while (watch.Elapsed < TimeSpan.FromSeconds(10)) {
+      if (latest.TryRead(out var value) && wanted(value))
+        return value;
+
+      Thread.Sleep(5);
+    }
+
+    throw new TimeoutException("the value never came");
+  }
+
+  [Test]
   [Category("HappyPath")]
-  public void Latest_GivenARefreshHangs_ThenReadingAnswersAtOnceWithTheLastValue() {
-    using var gate = new ManualResetEventSlim(true);
+  public void Latest_GivenTheFirstLookOrARefreshHangs_ThenReadingStillAnswersAtOnce() {
+    using var gate = new ManualResetEventSlim();
     var n = 0;
     var latest = new LatestKnown<int>(() => { gate.Wait(); return ++n; }, TimeSpan.Zero);
-    latest.Read().Should().Be(1);
-    gate.Reset();
 
     var watch = Stopwatch.StartNew();
     for (var i = 0; i < 50; ++i)
-      latest.Read().Should().BeInRange(1, 2);
+      latest.TryRead(out _).Should().BeFalse("nothing is known yet");
 
-    watch.Elapsed.Should().BeLessThan(TimeSpan.FromSeconds(1));
     gate.Set();
+    _Await(latest, v => v >= 1);
+    gate.Reset();
+    for (var i = 0; i < 50; ++i)
+      latest.TryRead(out _).Should().BeTrue();
+
+    watch.Elapsed.Should().BeLessThan(TimeSpan.FromSeconds(5));
+    gate.Set();
+  }
+
+  [Test]
+  [Category("Exception")]
+  public void Latest_GivenALookFails_ThenTheLastValueStaysAndTheNextLookCounts() {
+    var n = 0;
+    var latest = new LatestKnown<int>(() => ++n is 1 or 3 ? throw new IOException("no") : n, TimeSpan.Zero);
+    _Await(latest, v => v == 2).Should().Be(2);
+    _Await(latest, v => v >= 4).Should().BeGreaterThanOrEqualTo(4);
   }
 
   [Test]
@@ -147,21 +283,47 @@ public class HangingDriveTests {
     using var gate = new ManualResetEventSlim(true);
     var setting = "old";
     var latest = new LatestKnown<string>(() => { var seen = Volatile.Read(ref setting); started.Set(); gate.Wait(); return seen; }, TimeSpan.FromHours(1));
-    latest.Read().Should().Be("old");
+    _Await(latest, v => v == "old");
     gate.Reset();
     started.Reset();
     latest.Invalidate();
-    latest.Read();
+    latest.TryRead(out _);
     started.Wait(TimeSpan.FromSeconds(10)).Should().BeTrue();
 
     Volatile.Write(ref setting, "new"); // changed while the refresh that saw the old one is still running
     latest.Invalidate();
     gate.Set();
 
-    var watch = Stopwatch.StartNew();
-    while (latest.Read() != "new" && watch.Elapsed < TimeSpan.FromSeconds(10))
-      Thread.Sleep(5);
+    _Await(latest, v => v == "new").Should().Be("new");
+  }
 
-    latest.Read().Should().Be("new");
+  [Test]
+  [Category("Exception")]
+  public void Metrics_GivenAPublishFails_ThenTheNextOneStillComesAndNoneAfterTheStop() {
+    var published = 0;
+    using (var loop = new MetricsLoop(() => {
+      if (Interlocked.Increment(ref published) == 1)
+        throw new IOException("a member is gone");
+    }, TimeSpan.FromMilliseconds(10)))
+      SpinWait.SpinUntil(() => Volatile.Read(ref published) >= 3, TimeSpan.FromSeconds(10)).Should().BeTrue();
+
+    var atStop = published;
+    Thread.Sleep(100);
+    published.Should().Be(atStop, "the snapshot is removed after the stop and must not come back");
+  }
+
+  [Test]
+  [Category("EdgeCase")]
+  public void Sightings_GivenAnUnknownSpaceOrAnOlderSighting_ThenTheLastKnownOneStays() {
+    var sightings = new MemberSightings();
+    var id = Guid.NewGuid();
+    var noon = new DateTime(2026, 1, 1, 12, 0, 0, DateTimeKind.Utc);
+    sightings.Last(id).Should().BeNull();
+
+    sightings.Saw(id, noon, 40, 100);
+    sightings.Saw(id, noon.AddSeconds(5), 0, 0);
+    sightings.Saw(id, noon.AddSeconds(-5), 1, 2);
+
+    sightings.Last(id).Should().Be(new MemberSightings.Sighting(noon.AddSeconds(5), 40, 100));
   }
 }

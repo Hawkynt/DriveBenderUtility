@@ -1,6 +1,3 @@
-using System.Collections.Concurrent;
-using System.Runtime.ExceptionServices;
-
 namespace DivisonM.Vfs;
 
 /// <summary>
@@ -17,7 +14,7 @@ namespace DivisonM.Vfs;
 /// <param name="driveOf">The drive a path is on; paths that hang together have the same one.</param>
 public sealed class PatientHostEnvironment(IHostEnvironment host, TimeSpan patience, Func<string, string> driveOf) : IHostEnvironment {
 
-  private readonly ConcurrentDictionary<string, Task> _late = new(StringComparer.Ordinal);
+  private readonly Patience _patience = new(patience);
 
   public PatientHostEnvironment(IHostEnvironment host, TimeSpan patience) : this(host, patience, DriveOf) { }
 
@@ -54,31 +51,8 @@ public sealed class PatientHostEnvironment(IHostEnvironment host, TimeSpan patie
     if (path.StartsWith(host.ConfigRoot, StringComparison.Ordinal))
       return call();
 
-    var drive = driveOf(path);
-    if (this._late.TryGetValue(drive, out var late)) {
-      if (!late.IsCompleted)
-        throw _NoAnswer(drive);
-
-      this._late.TryRemove(new(drive, late));
-    }
-
-    // a thread of its own: hung calls must not use up the pool the requests are served from
-    var answer = Task.Factory.StartNew(call, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
-    try {
-      if (answer.Wait(patience))
-        return answer.Result;
-    } catch (AggregateException e) {
-      ExceptionDispatchInfo.Throw(e.InnerException!);
-    }
-
-    _ = answer.ContinueWith(static t => _ = t.Exception, CancellationToken.None, TaskContinuationOptions.OnlyOnFaulted, TaskScheduler.Default);
-    if (this._late.TryAdd(drive, answer))
-      DriveBender.Logger($"[Warning]'{drive}' did not answer within {patience.TotalSeconds:0.#}s; it is left alone until it does");
-
-    throw _NoAnswer(drive);
+    return this._patience.Ask(driveOf(path), call);
   }
-
-  private static DriveSilentException _NoAnswer(string drive) => new($"'{drive}' does not answer");
 
   public string ConfigRoot => host.ConfigRoot;
   public IEnumerable<string> EnumerateVolumeRoots() => host.EnumerateVolumeRoots();

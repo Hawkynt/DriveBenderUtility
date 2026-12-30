@@ -16,6 +16,8 @@ internal static class MountCommand {
   /// <summary>How often the stop watcher looks for an unmount request; a file-exists check, so it can be brisk.</summary>
   private static readonly TimeSpan _STOP_POLL = TimeSpan.FromMilliseconds(250);
 
+  /// <summary>How often a mounted pool publishes its statistics (NFR-UI-LIVE).</summary>
+  private static readonly TimeSpan _METRICS_PACE = TimeSpan.FromSeconds(1);
 
   public static int Run(IHostEnvironment host, ManifestStore store, IPoolProvider provider, BackendMemberResolver remoteResolver, MountRegistry registry, MountOptions options) {
     // key any failure report by the requested pool id so the launching daemon can read the real
@@ -340,8 +342,14 @@ internal static class MountCommand {
       var scheduler = fs.CreateScheduler();
       using var stop = new ManualResetEventSlim();
       var currentConfig = config;
+      using var metricsLoop = new MetricsLoop(() => {
+        // SMART is sampled on its own thread and only every few minutes; this hands the publish
+        // whatever was last learned rather than shelling out to smartctl here
+        smartCache.RefreshInBackground(ios, m => m.PhysicalVolumeId);
+        metrics.Publish(fs, entry, ios, smartCache.Current); // live snapshot for the serve daemon (§6.13)
+      }, _METRICS_PACE);
       // NON-REENTRANT: the timer is armed for a single shot and re-armed at the END of each tick,
-      // so a slow tick (a live reload, a big metrics publish) can never overlap the next one —
+      // so a slow tick (a live reload) can never overlap the next one —
       // System.Threading.Timer's periodic mode fires on a new thread-pool thread regardless, which
       // would run Pump()/metrics/reload concurrently and race the engine.
       Timer? pump = null;
@@ -350,10 +358,6 @@ internal static class MountCommand {
         // must never take the driver-event loop down with it (process-isolation hardening)
         try {
           scheduler.Pump();
-          // SMART is sampled on its own thread and only every few minutes; this hands the publish
-          // whatever was last learned rather than shelling out to smartctl on the pump
-          smartCache.RefreshInBackground(ios, m => m.PhysicalVolumeId);
-          metrics.Publish(fs, entry, ios, smartCache.Current); // live snapshot for the serve daemon (§6.13)
           if (registry.ConsumeReload(pool.PoolId)) // the daemon changed settings — apply them live
             currentConfig = _ReloadLive(host, store, fs, pool, ios) ?? currentConfig;
           foreach (var (opId, op) in registry.ConsumeOps(pool.PoolId)) { // manager-filed pool work runs HERE, in the pool's process
@@ -394,6 +398,7 @@ internal static class MountCommand {
       stop.Wait();
 
       Console.WriteLine("Unmounting (flushing dirty state)…");
+      metricsLoop.Dispose(); // before the engine goes and the snapshot is removed
       unmountAction();
       // Housekeeping only, and bounded: a throttled member must not be able to hold the unmount
       // open. What is left behind is journalled and resumes on the next mount.
@@ -433,13 +438,22 @@ internal static class MountCommand {
     var fuseMetrics = new MetricsPublisher(host);
     var fuseSmart = new MemberSmartCache(new SmartctlMonitor());
     var fuseConfig = config;
+    MetricsLoop? fuseMetricsLoop = null;
     return Linux.LinuxFuseMountHost.Run(fs, target, options.ReadOnly,
-      onMounted: () => registry.Register(fuseEntry),
+      onMounted: () => {
+        registry.Register(fuseEntry);
+        fuseMetricsLoop = new(() => {
+          fuseSmart.RefreshInBackground(ios, m => m.PhysicalVolumeId);
+          fuseMetrics.Publish(fs, fuseEntry, ios, fuseSmart.Current);
+        }, _METRICS_PACE);
+      },
       stopRequested: () => registry.StopRequested(pool.PoolId),
-      onUnmounted: () => { registry.Unregister(pool.PoolId); fuseMetrics.Remove(pool.PoolId); },
+      onUnmounted: () => {
+        fuseMetricsLoop?.Dispose(); // or it would write the snapshot again
+        registry.Unregister(pool.PoolId);
+        fuseMetrics.Remove(pool.PoolId);
+      },
       onTick: () => {
-        fuseSmart.RefreshInBackground(ios, m => m.PhysicalVolumeId);
-        fuseMetrics.Publish(fs, fuseEntry, ios, fuseSmart.Current);
         if (registry.ConsumeReload(pool.PoolId))
           fuseConfig = _ReloadLive(host, store, fs, pool, ios) ?? fuseConfig;
         foreach (var (opId, op) in registry.ConsumeOps(pool.PoolId)) {

@@ -43,7 +43,7 @@ public sealed class MemberResolver(IHostEnvironment host, ManifestStore store, I
     try {
       return this._Resolve(manifest, definition);
     } catch (DriveSilentException) {
-      return _Offline(definition) with { Answers = false };
+      return _Offline(definition) with { Answers = false, Network = definition.Network || remoteResolver?.CanResolve(definition) == true };
     }
   }
 

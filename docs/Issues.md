@@ -2892,3 +2892,34 @@ The dashboard's Settings has sliders for `integrity.parity` and `integrity.block
 saying what the position costs and buys, and both now follow a live reload: indexes built from then
 on use the new strength, and existing ones keep the parity they record.
 
+### Resolved: one drive that stopped answering froze the dashboard for every pool
+
+Reproduced with a pool that has a member on a mount whose process is stopped (`SIGSTOP`): the frames
+stood still for as long as it hung, and saving a setting of that pool never returned. The sampler that
+builds the frames walked the drives itself, and a save read and wrote every member directly.
+
+- **The manager gives up on a silent drive** after 3 s (10 s for a remote) and does not ask it again
+  until that call is back (`PatientHostEnvironment`, `PatientRemoteResolver`). Creating, extending,
+  recovering and deleting a pool still wait: cutting them off would leave them half done.
+- **The drive walk runs beside the sampler**, which takes its latest result. Settings, roles and limits
+  come from the registry, so a saved value is in the next frame and finding a pool needs no drive.
+- **Drives are asked for readiness all at once.** Each hung mount used to cost 3 s on each walk, and its
+  type was asked for outside that limit.
+- **One slow remote held up every other**: they were opened under one lock. Each has its own now.
+- **Statistics are published by a loop of their own.** They came from the background pump, which stands
+  still while a reload flushes or a drain copies a large file.
+- **The page says what stands still**: "not answering, last seen 12 s ago" with the last known space,
+  "statistics from 12 s ago", and "no update for 7 s" on a connection that is open but silent.
+- **A member row kept a stale fill level** until some text near it changed, and was then rebuilt together
+  with every button, losing the focus or a click under way. Rows and buttons now stay and are updated.
+- **On Windows a save could fail on a reader**: `ReplaceFile` needs every reader to share deletion (from
+  its documentation, not seen failing).
+
+`HangingDriveEndToEndTests` fails on the old binary and passes now; `HangingDriveTests` covers the parts.
+
+**The reported disconnect while saving was not reproduced** on Linux: eight saves on an idle mounted pool,
+four under writes, and 90 s of the UI fuzzer dropped no stream. The Dokan cause above stays the only one
+found.
+
+**Not covered.** Mounting a pool still waits for its members, so a mount started while one hangs does not
+come up until it answers.

@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using DivisonM.Vfs;
 
 namespace DivisonM.Backends;
@@ -10,8 +11,15 @@ namespace DivisonM.Backends;
 /// </summary>
 public sealed class BackendMemberResolver(BackendRegistry registry, ICredentialResolver credentials) : IRemoteMemberResolver, IDisposable {
 
-  private readonly Dictionary<Guid, IVolumeIO> _opened = [];
+  /// <summary>One member's connection; its gate is held while connecting, so a slow one holds up nobody else.</summary>
+  private sealed class Connection {
+    public readonly Lock Gate = new();
+    public IVolumeIO? Volume;
+  }
+
+  private readonly ConcurrentDictionary<Guid, Connection> _connections = new();
   private readonly Lock _lock = new();
+  private bool _disposed;
 
   public bool CanResolve(PoolMemberDefinition definition) => MemberSchemes.IsRemoteMember(definition);
 
@@ -36,8 +44,9 @@ public sealed class BackendMemberResolver(BackendRegistry registry, ICredentialR
 
   /// <summary>The (cached) opened volume for a member — the mount host builds its engine members from these.</summary>
   public IVolumeIO OpenVolume(PoolMemberDefinition definition) {
-    lock (this._lock) {
-      if (this._opened.TryGetValue(definition.MemberId, out var existing))
+    var connection = this._connections.GetOrAdd(definition.MemberId, static _ => new());
+    lock (connection.Gate) {
+      if (connection.Volume is { } existing)
         return existing;
 
       var volume = registry.Open(
@@ -48,17 +57,23 @@ public sealed class BackendMemberResolver(BackendRegistry registry, ICredentialR
         definition.Credential,
         credentials);
 
-      this._opened.Add(definition.MemberId, volume);
-      return volume;
+      lock (this._lock) {
+        if (!this._disposed)
+          return connection.Volume = volume;
+      }
+
+      (volume as IDisposable)?.Dispose(); // it came up after the shutdown
+      throw new ObjectDisposedException(nameof(BackendMemberResolver));
     }
   }
 
   public void Dispose() {
     lock (this._lock) {
-      foreach (var volume in this._opened.Values.OfType<IDisposable>())
-        volume.Dispose();
+      this._disposed = true;
+      foreach (var connection in this._connections.Values)
+        (connection.Volume as IDisposable)?.Dispose();
 
-      this._opened.Clear();
+      this._connections.Clear();
     }
   }
 

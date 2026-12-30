@@ -79,6 +79,7 @@ header h1 {
 header h1 span { color: var(--muted); font-weight: 400; }
 header .live { margin-left: auto; display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 12px; }
 .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--bad); }
+.dot.stale { background: var(--warn); }
 .dot.on { background: var(--ok); box-shadow: 0 0 10px var(--ok); animation: pulse 2.4s infinite; }
 @keyframes pulse { 0%{box-shadow:0 0 0 0 color-mix(in srgb, var(--ok) 55%, transparent)} 70%{box-shadow:0 0 0 9px transparent} 100%{box-shadow:0 0 0 0 transparent} }
 
@@ -160,6 +161,7 @@ main { padding: 26px 24px 48px; max-width: 1280px; margin: 0 auto; }
 .member .status.st-aging     { background: #d4c000; }
 .member .status.st-warning   { background: #e8912a; }
 .member .status.st-failing   { background: var(--bad); box-shadow: 0 0 0 3px rgba(248,81,73,.22); }
+.member .status.st-silent    { background: transparent; border: 2px solid var(--warn); }
 .member .status.st-detached  { background: #6b7684; }
 .member .status.st-replacing { background: #a970ff; box-shadow: 0 0 0 3px rgba(169,112,255,.20); }
 .member .status.st-unknown   { background: transparent; border: 1.5px solid #6b7684; }
@@ -171,6 +173,7 @@ main { padding: 26px 24px 48px; max-width: 1280px; margin: 0 auto; }
 @media (prefers-reduced-motion: reduce) { .member .status.st-failing { animation: none; } }
 
 .member .healthnote { color: var(--muted); font-size: 10.5px; flex-basis: 100%; margin-top: -2px; }
+.statsage { color: var(--warn-text); font-size: 12px; margin-top: 6px; }
 .member .healthnote.bad { color: var(--bad); }
 .member .healthnote.warn { color: var(--warn-text); }
 
