@@ -45,10 +45,16 @@ public sealed class NativeScanSource(IHostEnvironment host) : IManifestSource {
 
         var (id, label, description) = data.Value;
         var poolRoot = Path.Combine(root, $"{{{id}}}");
-        if (!host.DirectoryExists(poolRoot))
-          continue;
+        string physicalVolumeId;
+        try {
+          if (!host.DirectoryExists(poolRoot))
+            continue;
 
-        var physicalVolumeId = host.GetVolumeIdentity(poolRoot).PhysicalVolumeId;
+          physicalVolumeId = host.GetVolumeIdentity(poolRoot).PhysicalVolumeId;
+        } catch (DriveSilentException) {
+          continue;
+        }
+
         var member = new PoolMemberDefinition {
           MemberId = DeriveMemberId(id, physicalVolumeId),
           Path = poolRoot,

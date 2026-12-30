@@ -114,7 +114,10 @@ public sealed class PoolProvider(IHostEnvironment host, ManifestStore store, IEn
   private PoolHealth _ComputeHealth(PoolRef pool, IReadOnlyList<PoolMember> members) {
     var warnings = new List<string>();
 
-    foreach (var member in members.Where(m => !m.Online))
+    foreach (var member in members.Where(m => !m.Answers))
+      warnings.Add($"Member '{member.Label ?? member.ResolvedPath}' does not answer; it is treated as offline until it does (SAFE-OFFLINE)");
+
+    foreach (var member in members.Where(m => m is { Online: false, Answers: true }))
       warnings.Add($"Member '{member.Label ?? member.ResolvedPath}' ({member.MemberId}) is offline — pool opens degraded, owed duplication is deferred (SAFE-OFFLINE)");
 
     foreach (var member in members.Where(m => m is { Online: true, MarkerVerified: false }))
@@ -139,7 +142,13 @@ public sealed class PoolProvider(IHostEnvironment host, ManifestStore store, IEn
     // FR-SPACE-SHARED: free/total per distinct physical volume, reduced by reserves, never double-counted
     long bytesFree = 0, bytesTotal = 0;
     foreach (var group in members.Where(m => m.Online).GroupBy(m => m.PhysicalVolumeId, StringComparer.OrdinalIgnoreCase)) {
-      var identity = host.GetVolumeIdentity(group.First().ResolvedPath);
+      VolumeIdentity identity;
+      try {
+        identity = host.GetVolumeIdentity(group.First().ResolvedPath);
+      } catch (DriveSilentException) {
+        continue; // it answered a moment ago; the next look reports it
+      }
+
       var reserved = group.Sum(m => m.ReserveBytes);
       bytesFree += Math.Max(0, identity.BytesFree - reserved);
       bytesTotal += identity.BytesTotal;
