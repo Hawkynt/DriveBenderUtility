@@ -245,6 +245,182 @@ public class MemberReturnHealTests {
 
   [Test]
   [Category("EdgeCase")]
+  public void Overwrite_GivenTheMemberReturnsWhileTheFileIsBeingWritten_ThenItsStaleCopyConverges() {
+    // The overwrite begins while the member is away, so its replacement goes to the survivor alone,
+    // and it is still open when the member returns with the version before it.
+    var fs = this._CreateFs();
+    var scheduler = fs.CreateScheduler();
+    _CreateWithContent(fs, "churn.bin", [1, 1, 1]);
+    fs.PollMembers();
+
+    this._volume2.IsOnline = false;
+    fs.PollMembers();
+
+    var handle = fs.Open("churn.bin", AccessMode.ReadWrite, ShareMode.None);
+    fs.SetLength(handle, 0);
+    fs.Write(handle, [7, 7, 7], 0, WriteMode.Normal);
+
+    this._volume2.IsOnline = true;
+    fs.PollMembers(); // the resync finds the file busy
+    Thread.Sleep(30); // the publish must carry a measurably newer timestamp
+    fs.Close(handle);
+    scheduler.Quiesce();
+
+    this._AnyCopy(this._volume1, "churn.bin").Should().Equal(new byte[] { 7, 7, 7 }, "that is what was written");
+    this._AnyCopy(this._volume2, "churn.bin").Should().Equal(new byte[] { 7, 7, 7 },
+      "a file busy at the moment its member returned is still owed the resync, not forgotten by it");
+  }
+
+  [Test]
+  [Category("EdgeCase")]
+  public void Write_GivenAnOpenFileAcrossTheMembersReturn_ThenNoAcknowledgedBlockIsLost() {
+    // Block A is written while the member is away, block B after it is back. The returned copy never
+    // had A, so taking B must not make it look like the newest version of the file.
+    var fs = this._CreateFs();
+    var scheduler = fs.CreateScheduler();
+    _CreateWithContent(fs, "db.bin", [1, 1, 1, 1]);
+    fs.PollMembers();
+
+    this._volume2.IsOnline = false;
+    fs.PollMembers();
+
+    var handle = fs.Open("db.bin", AccessMode.ReadWrite, ShareMode.None);
+    fs.Write(handle, [7, 7], 0, WriteMode.Normal);
+
+    this._volume2.IsOnline = true;
+    fs.PollMembers();
+    fs.Write(handle, [8, 8], 2, WriteMode.Normal);
+    var seen = new byte[4];
+    fs.Read(handle, seen, 0);
+    seen.Should().Equal(new byte[] { 7, 7, 8, 8 }, "a read must see both acknowledged writes");
+    fs.Close(handle);
+    scheduler.Quiesce();
+
+    this._AnyCopy(this._volume1, "db.bin").Should().Equal(new byte[] { 7, 7, 8, 8 }, "both writes were acknowledged");
+    this._AnyCopy(this._volume2, "db.bin").Should().Equal(new byte[] { 7, 7, 8, 8 }, "the returned copy catches up with both");
+  }
+
+  [Test]
+  [Category("EdgeCase")]
+  public void Write_GivenAMemberWasGoneBetweenTwoPolls_ThenItsCopyStillConverges() {
+    // the poll runs on the pump, and the pump can be busy for longer than a cable is loose
+    var fs = this._CreateFs();
+    _CreateWithContent(fs, "blip.bin", [1, 1]);
+    fs.PollMembers();
+
+    this._volume2.IsOnline = false;
+    var handle = fs.Open("blip.bin", AccessMode.ReadWrite, ShareMode.None);
+    fs.Write(handle, [7, 7], 0, WriteMode.Normal);
+    fs.Close(handle);
+    this._volume2.IsOnline = true;
+
+    fs.CreateScheduler().Quiesce();
+    this._AnyCopy(this._volume2, "blip.bin").Should().Equal(new byte[] { 7, 7 }, "the write it missed is known even though nobody saw it leave");
+  }
+
+  [Test]
+  [Category("EdgeCase")]
+  public void Overwrite_GivenTheStaleCopyLooksNewer_ThenTheAcknowledgedContentWins() {
+    var fs = this._CreateFs();
+    _CreateWithContent(fs, "skew.bin", [1, 1]);
+    fs.PollMembers();
+
+    this._volume2.IsOnline = false;
+    fs.PollMembers();
+    var handle = fs.Open("skew.bin", AccessMode.ReadWrite, ShareMode.None);
+    fs.Write(handle, [7, 7], 0, WriteMode.Normal);
+    fs.Close(handle);
+
+    // the returned disk's clock ran ahead
+    foreach (var shadow in new[] { false, true })
+      if (this._volume2.GetContent("skew.bin", shadow) != null)
+        this._volume2.SetTimestamps("skew.bin", shadow, null, DateTime.UtcNow.AddDays(1));
+
+    this._volume2.IsOnline = true;
+    fs.CreateScheduler().Quiesce();
+
+    foreach (var volume in new[] { this._volume1, this._volume2 })
+      this._AnyCopy(volume, "skew.bin").Should().Equal(new byte[] { 7, 7 }, "the engine saw which copy missed the write; no timestamp outranks that");
+    this._volume2.FilePaths.Should().Contain(p => p.Contains("conflicts/") && p.Contains("skew.bin.stale"), "the version it replaces is preserved, never destroyed");
+  }
+
+  [TestCase(true)]
+  [TestCase(false)]
+  [Category("EdgeCase")]
+  public void Namespace_GivenAStaleCopyNotYetReplaced_ThenItNeverComesBackUnderItsName(bool rename) {
+    var fs = this._CreateFs();
+    _CreateWithContent(fs, "ghost.bin", [1, 1]);
+    fs.PollMembers();
+    this._volume2.IsOnline = false;
+    fs.PollMembers();
+    var handle = fs.Open("ghost.bin", AccessMode.ReadWrite, ShareMode.None);
+    fs.Write(handle, [7, 7], 0, WriteMode.Normal);
+    this._volume2.IsOnline = true;
+    fs.PollMembers(); // the file is open, so its stale copy has to wait
+    fs.Close(handle);
+
+    if (rename)
+      fs.Rename("ghost.bin", "moved.bin", RenameFlags.None);
+    else
+      fs.Unlink("ghost.bin");
+    fs.CreateScheduler().Quiesce();
+
+    foreach (var volume in new[] { this._volume1, this._volume2 }) {
+      this._AnyCopy(volume, "ghost.bin").Should().BeNull("the name is gone, on the stale copy too");
+      if (rename)
+        this._AnyCopy(volume, "moved.bin").Should().Equal([7, 7], "the current version moved, and was duplicated from there");
+    }
+  }
+
+  [Test]
+  [Category("EdgeCase")]
+  public void Rename_GivenItReplacesANewerFileWhileAMemberIsAway_ThenTheReplacedFileDoesNotReturn() {
+    var fs = this._CreateFs();
+    _CreateWithContent(fs, "draft.bin", [7, 7]);
+    Thread.Sleep(30);
+    _CreateWithContent(fs, "final.bin", [1, 1]); // replaced below, though its content is the newer one
+    fs.PollMembers();
+
+    this._volume2.IsOnline = false;
+    fs.PollMembers();
+    fs.Rename("draft.bin", "final.bin", RenameFlags.ReplaceExisting);
+    this._volume2.IsOnline = true;
+    fs.CreateScheduler().Quiesce();
+
+    foreach (var volume in new[] { this._volume1, this._volume2 }) {
+      this._AnyCopy(volume, "final.bin").Should().Equal(new byte[] { 7, 7 }, "the rename replaced it everywhere");
+      this._AnyCopy(volume, "draft.bin").Should().BeNull("and the old name is gone");
+    }
+  }
+
+  [Test]
+  [Category("EdgeCase")]
+  public void Heal_GivenTheOnlyReachableCopyBlinkedAndAnotherDiskIsGoneForGood_ThenTheFileIsStillDuplicated() {
+    var volume3 = new FakeVolumeIO(Guid.NewGuid(), "v3", "PHYS-3", capacity: 1L << 20) { IsOnline = false };
+    var cache = new CacheInstance("bl" + Guid.NewGuid().ToString("N"), new() { Size = "262144", BlockSize = "16", MetadataEntries = 1000, MetadataTtl = "5m" });
+    var fs = new PoolFileSystem(_pool, [new(this._volume1), new(this._volume2), new(volume3)], cache,
+      TestConfig.Resolve("""{ "duplication": 2, "trash": { "enabled": false } }"""));
+    fs.Mount(new(@"X:\"));
+    fs.PollMembers();
+    _CreateWithContent(fs, "last.bin", [1, 1]);
+
+    this._volume2.IsOnline = false; // for good
+    this._volume1.IsOnline = false;
+    fs.PollMembers();
+    this._volume1.IsOnline = true; // back, and written to before the pool has dealt with its return
+    var handle = fs.Open("last.bin", AccessMode.ReadWrite, ShareMode.None);
+    fs.Write(handle, [7, 7], 0, WriteMode.Normal);
+    fs.Close(handle);
+
+    volume3.IsOnline = true;
+    fs.CreateScheduler().Quiesce();
+
+    this._AnyCopy(this._volume1, "last.bin").Should().Equal(new byte[] { 7, 7 }, "it took the write");
+    this._AnyCopy(volume3, "last.bin").Should().Equal(new byte[] { 7, 7 }, "a disk that never returns must not keep the file at one copy");
+  }
+
+  [Test]
+  [Category("EdgeCase")]
   public void Heal_GivenShadowOnlySurvivor_WhenMounted_ThenPrimaryPromotedAndDuplicationRestored() {
     // only a shadow copy survives (the primary's member died and was replaced empty)
     this._volume1.Seed("survivor.dat", true, [7, 7]);

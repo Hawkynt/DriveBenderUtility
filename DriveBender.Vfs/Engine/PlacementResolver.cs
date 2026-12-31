@@ -12,7 +12,7 @@ public sealed record PhysicalCopy(IVolumeIO Volume, bool Shadow);
 /// (SAFE-PHYS).
 /// </summary>
 public sealed class PlacementResolver(Guid poolId, IReadOnlyList<IVolumeIO> members, MetadataCache metadata, PoolConfig config, IReadOnlyDictionary<Guid, MemberRole>? memberRoles = null, IReadOnlyDictionary<Guid, long>? memberReserves = null,
-  Func<IVolumeIO, double>? loadOf = null, Func<IVolumeIO, bool>? isFaulted = null) {
+  Func<IVolumeIO, double>? loadOf = null, Func<IVolumeIO, bool>? isFaulted = null, MissedWrites? missed = null) {
 
   private int _roundRobinCounter;
   private IReadOnlyDictionary<Guid, MemberRole>? _roles = memberRoles;
@@ -25,9 +25,21 @@ public sealed class PlacementResolver(Guid poolId, IReadOnlyList<IVolumeIO> memb
 
   private IEnumerable<IVolumeIO> _Online => members.Where(m => m.IsOnline);
 
-  /// <summary>All physical copies of a path, primaries before shadows (FR-RESOLVE); cached in the metadata cache.</summary>
+  /// <summary>
+  /// The reachable copies of a path, primaries before shadows (FR-RESOLVE); cached in the metadata cache.
+  /// A copy that missed a write is left out while another one is reachable (SAFE-OFFLINE).
+  /// </summary>
   public IReadOnlyList<PhysicalCopy> ResolveCopies(string path) {
     var normalized = PoolPaths.Normalize(path);
+    var copies = this._ReachableCopies(normalized);
+    if (missed is not { IsEmpty: false } || missed.Of(normalized) is not { Count: > 0 } stale)
+      return copies;
+
+    PhysicalCopy[] current = [.. copies.Where(c => !stale.Contains(c.Volume.MemberId))];
+    return current.Length > 0 ? current : copies;
+  }
+
+  private IReadOnlyList<PhysicalCopy> _ReachableCopies(string normalized) {
     var key = new MetadataKey(poolId, normalized, MetadataKind.Placement);
     if (metadata.TryGet<IReadOnlyList<PhysicalCopy>>(key, out var cached)) {
       // A cached list can outlive a member going offline, so only reachable copies are ever handed

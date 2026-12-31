@@ -2892,3 +2892,26 @@ The dashboard's Settings has sliders for `integrity.parity` and `integrity.block
 saying what the position costs and buys, and both now follow a live reload: indexes built from then
 on use the new strength, and existing ones keep the parity they record.
 
+### Closed: a file in use when its disk came back kept the old copy, or mixed two versions
+
+CI caught `Eject_GivenAMemberReturnsWhileIoIsInFlight_…` with a copy that differed from what had been
+written: it held, byte for byte, the version from before the disk was pulled. Two defects, both older
+than the change they showed up on, and neither visible in the pool's state.
+
+- **The stale copy stayed for good.** The scan a return triggers skips a file that is being written,
+  and nothing looked at it again: the healer counts copies, and the stale one counted. Reads could be
+  served from it (`Overwrite_GivenTheMemberReturnsWhileTheFileIsBeingWritten_…`).
+- **An acknowledged write could be lost.** A file held open across the return took its next write on
+  the returned copy too, which lacked the writes made in between. That copy was then a version that
+  never existed, with the newest timestamp, so "newest wins" could put it over the good one
+  (`Write_GivenAnOpenFileAcrossTheMembersReturn_…`; through the mount, on the old binary, 6 runs of 6:
+  `Eject_GivenAFileStaysOpenAcrossTheReturn_…`).
+
+The engine now remembers which member missed a write to which file (`MissedWrites`). Such a copy is
+left out of reads, writes and the copy count until it is set aside under `conflicts/` and replaced from
+a current one, which happens on the return or, for a file in use, once it is closed. A member that goes
+and comes back between two polls is noticed by the writes that missed it. A rename over an existing
+file while a member is away is covered too: the replaced file no longer wins there for being newer.
+
+Open: the record is in memory. A copy that missed writes in an EARLIER mount is recognised by its age
+alone, by the scan on mount or on return; a file open for writing at that very moment is skipped by it.
