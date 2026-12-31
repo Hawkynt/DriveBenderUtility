@@ -7,9 +7,9 @@ real filesystem driver and a real browser.
 `.trx` results of the Windows and Linux CI jobs. Do not edit it by hand — a hand-kept matrix
 drifts the moment a test is added or starts failing, and then quietly misleads.
 
-Generated from run: [52931997072](https://github.com/Hawkynt/DriveBenderUtility/actions/runs/52931997072).
+Generated from run: [52965407619](https://github.com/Hawkynt/DriveBenderUtility/actions/runs/52965407619).
 
-256 scenarios — 236 passing on at least one target, 0 failing.
+257 scenarios — 237 passing on at least one target, 0 failing.
 
 | Area | Scenario | What it covers | Windows | Linux |
 | --- | --- | --- | :---: | :---: |
@@ -269,6 +269,7 @@ Generated from run: [52931997072](https://github.com/Hawkynt/DriveBenderUtility/
 | WebUi | `Dashboard_WhenOpenedWithTheToken_ThenItRendersThePoolWithoutScriptErrors` | , when Opened With The Token , then It Renders The Pool Without Script Errors | pass | pass |
 | WebUi | `Dashboard_WhenTheLiveStreamConnects_ThenTheIndicatorReportsItAsLive` | , when The Live Stream Connects , then The Indicator Reports It As Live | pass | pass |
 | WebUi | `RecycleBin_WhenOpenedFromThePoolCard_ThenItRendersTheBinWithoutScriptErrors` | , when Opened From The Pool Card , then It Renders The Bin Without Script Errors | pass | pass |
+| WebUi | `Settings_GivenJsonNestedTooDeeply_WhenSaved_ThenTheDialogSaysSoAndStaysOpen` | Given Json Nested Too Deeply , when Saved , then The Dialog Says So And Stays Open | pass | pass |
 
 `skipped` marks a scenario the platform cannot express or one deliberately held back against a
 known defect — the reason travels with the test, in its `Assert.Ignore`/`[Ignore]` text.
