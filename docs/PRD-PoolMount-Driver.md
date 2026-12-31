@@ -404,6 +404,13 @@ unreachable). Behaviour reuses the drive-loss model (`SAFE-DEGRADE`, §10):
 - **Member return / reconciliation**: when a member reappears, a background pass
   reconciles the duplication invariant and replays deferred copies (reuses
   `IntegrityChecker`/`DuplicationManager`).
+- **A copy that missed a write is not a copy** (Must): a file written while a
+  member is away is stale on that member. From the moment the member is back until
+  that copy is replaced, it is neither read nor written, does not count towards the
+  duplication level, and no timestamp makes it win over a copy that has the write.
+  It is replaced as soon as the file is not being written, however long after the
+  return that is; the old version is kept under `conflicts/` on its member. Only
+  when every copy missed something does the newest write decide.
 - **Network members** (`network: true`): treated as higher-latency, possibly
   weaker-durability. `fsync` semantics on UNC are validated per share; if the
   share cannot guarantee durable flush, the member is ineligible to satisfy

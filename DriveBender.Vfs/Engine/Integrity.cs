@@ -749,6 +749,30 @@ public sealed class IntegrityService(IReadOnlyList<IVolumeIO> members, ExternalE
     }
   }
 
+  /// <summary>
+  /// Takes a copy that missed a write out of the namespace, preserved under conflicts/ on its own
+  /// member (SAFE-NOLOSS) — by a rename where the member has one, so it costs the same for any size.
+  /// </summary>
+  /// <returns>Whether the copy is out of the way; one that could not be preserved stays where it is.</returns>
+  public bool SetAside(IVolumeIO member, string path, bool shadow) {
+    var kept = $"{PoolPaths.UtilityFolderName}/conflicts/{path}.stale.{this._quarantineToken}.{Interlocked.Increment(ref this._quarantineCounter)}";
+    try {
+      member.EnsureFolder(PoolPaths.GetParent(kept), shadow);
+      if ((member.Caps & BackendCaps.AtomicRename) != 0)
+        member.AtomicReplace(path, kept, shadow);
+      else {
+        WholeFilePublisher.CopyBetween(member, path, shadow, member, kept, shadow, admit: WholeFilePublisher.Pace(admit, member, member));
+        member.Delete(path, shadow);
+      }
+    } catch (Exception e) when (e is PoolFsException or IOException) {
+      DriveBender.Logger($"[Warning]Could not set the stale copy of '{path}' on '{member.DisplayName}' aside: {e.Message}");
+      return false;
+    }
+
+    this._Db(member).MarkStale(PoolPaths.ToPhysical(path, shadow));
+    return true;
+  }
+
   /// <summary>Overwrites a target copy with the source's content (streamed) and records the known hash — no re-read, no byte[].</summary>
   private void _Repair(CopyView source, CopyView target, string path) {
     WholeFilePublisher.CopyBetween(source.Member, path, source.Shadow, target.Member, path, target.Shadow,
