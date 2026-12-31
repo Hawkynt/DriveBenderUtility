@@ -693,11 +693,16 @@ public sealed class PoolFileSystem : IPoolFileSystem {
             try {
               WholeFilePublisher.CopyBetween(current.Volume, normalized, current.Shadow, member, normalized, shadow,
                 admit: this._AdmitBulkBetween(current.Volume, member));
-            } catch (PoolFsException e) {
-              // the healer finds the file a copy short and makes it
+            } catch (Exception e) when (e is PoolFsException or IOException) {
               DriveBender.Logger($"[Warning]Could not replace the stale copy of '{normalized}' on '{member.DisplayName}' yet: {e.Message}");
+
+              // Without an atomic rename the copy was written under the real name, and what broke off
+              // there is the newest file of all. Gone, the healer finds the file a copy short and makes
+              // it; not removable, the member's copy stays known as stale.
+              if (member.FileExists(normalized, shadow))
+                member.Delete(normalized, shadow);
             }
-        } catch (PoolFsException) {
+        } catch (Exception e) when (e is PoolFsException or IOException) {
           gone = false;
         }
 
@@ -710,6 +715,24 @@ public sealed class PoolFileSystem : IPoolFileSystem {
 
     this._Invalidate(normalized);
     return settled;
+  }
+
+  /// <summary>
+  /// The stale copies still in reach under a name after <see cref="_SettleMissedLocked"/> could not set
+  /// them aside. <paramref name="copies"/> leaves them out, so whatever moves or removes the name has to
+  /// take them along itself, or the old version turns up under it again.
+  /// </summary>
+  private IReadOnlyList<PhysicalCopy> _StaleCopiesLeft(string normalized, IReadOnlyList<PhysicalCopy> copies) {
+    if (this._missed.IsEmpty || this._missed.Of(normalized) is not { Count: > 0 } stale)
+      return [];
+
+    return [..
+      from member in this._Online
+      where stale.Contains(member.MemberId)
+      from shadow in new[] { false, true }
+      where !copies.Any(c => c.Volume.MemberId == member.MemberId && c.Shadow == shadow) && member.FileExists(normalized, shadow)
+      select new PhysicalCopy(member, shadow)
+    ];
   }
 
   private void _OnMemberLost(IVolumeIO member) {
@@ -2519,6 +2542,7 @@ public sealed class PoolFileSystem : IPoolFileSystem {
       this._DisplaceLocked(toNormalized);
 
     var targetCopies = sameFile ? [] : this._placement.ResolveCopies(toNormalized);
+    var staleCopies = this._StaleCopiesLeft(fromNormalized, copies);
 
     // A target still being written (open, so its publish could not be done above) has no copy under
     // its name yet — only a temp — but the name is taken all the same. Left alone, its publish at the
@@ -2565,15 +2589,18 @@ public sealed class PoolFileSystem : IPoolFileSystem {
     }
 
     // namespace-atomic per member: the name flips via rename on every member holding a copy (FR-RENAME)
-    foreach (var copy in copies) {
-      var parent = PoolPaths.GetParent(toNormalized);
-      if (parent.Length > 0)
-        copy.Volume.EnsureFolder(parent, false);
-      if (copy.Shadow)
-        copy.Volume.EnsureFolder(parent, true);
+    foreach (var copy in copies)
+      Move(copy);
 
-      copy.Volume.AtomicReplace(fromNormalized, toNormalized, copy.Shadow);
-    }
+    // stale copies nobody could set aside move along, and stay known as stale under the new name; the
+    // current ones have moved by now, so a member that refuses owes the rename instead of failing it
+    foreach (var copy in staleCopies)
+      try {
+        Move(copy);
+      } catch (PoolFsException e) {
+        this._tombstones.Record(JournalOp.Rename, fromNormalized, toNormalized, [copy.Volume.MemberId]);
+        DriveBender.Logger($"[Warning]The stale copy of '{fromNormalized}' on '{copy.Volume.DisplayName}' could not be renamed — recorded for replay: {e.Message}");
+      }
 
     this._journal.Complete(sequence, JournalOp.Rename);
     this._writeWatch.Changed(fromNormalized);
@@ -2591,6 +2618,17 @@ public sealed class PoolFileSystem : IPoolFileSystem {
     this._Invalidate(fromNormalized);
     this._Invalidate(toNormalized);
     this._RememberAsideName(fromNormalized, toNormalized);
+    return;
+
+    void Move(PhysicalCopy copy) {
+      var parent = PoolPaths.GetParent(toNormalized);
+      if (parent.Length > 0)
+        copy.Volume.EnsureFolder(parent, false);
+      if (copy.Shadow)
+        copy.Volume.EnsureFolder(parent, true);
+
+      copy.Volume.AtomicReplace(fromNormalized, toNormalized, copy.Shadow);
+    }
   }
 
   /// <summary>
@@ -3168,6 +3206,16 @@ public sealed class PoolFileSystem : IPoolFileSystem {
     var copies = this._placement.ResolveCopies(normalized);
     if (copies.Count == 0)
       throw new PoolFsException(PoolFsError.NotFound, $"File not found: {path}");
+
+    // one that could not be set aside goes with the file: the bin, and a file kept for its open
+    // handles, only take the current copies
+    foreach (var stale in this._StaleCopiesLeft(normalized, copies))
+      try {
+        stale.Volume.Delete(normalized, stale.Shadow);
+      } catch (PoolFsException e) {
+        this._tombstones.Record(JournalOp.Delete, normalized, null, [stale.Volume.MemberId]);
+        DriveBender.Logger($"[Warning]The stale copy of '{normalized}' on '{stale.Volume.DisplayName}' could not be removed — recorded for replay: {e.Message}");
+      }
 
     // a snapshot that named this path keeps the content: the live file is renamed into the store
     // before the delete takes the rest (docs/Snapshots.md). With the bin on and a single copy, that

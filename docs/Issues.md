@@ -2899,6 +2899,12 @@ a current one, which happens on the return or, for a file in use, once it is clo
 and comes back between two polls is noticed by the writes that missed it. A rename over an existing
 file while a member is away is covered too: the replaced file no longer wins there for being newer.
 
+A stale copy that resists is covered as well. One that cannot be set aside moves along with a rename and
+goes with a delete, where it used to reappear under the old name
+(`Namespace_GivenAStaleCopyThatCannotBeSetAside_…`). A replacement that breaks off on a store without an
+atomic rename is removed, or stays known as stale; it used to count as a copy, and being the newest it
+overwrote the good one (`Return_GivenReplacingTheStaleCopyBreaksOffHalfWay_…`).
+
 Open: the record is in memory. A copy that missed writes in an EARLIER mount is recognised by its age
 alone, by the scan on mount or on return; a file open for writing at that very moment is skipped by it.
 
