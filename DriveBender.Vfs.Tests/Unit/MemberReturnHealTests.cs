@@ -372,6 +372,98 @@ public class MemberReturnHealTests {
     }
   }
 
+  [TestCase(true, false, false)]
+  [TestCase(false, false, false)]
+  [TestCase(false, true, false)]
+  [TestCase(false, false, true)]
+  [Category("Exception")]
+  public void Namespace_GivenAStaleCopyThatCannotBeSetAside_ThenItNeverComesBackUnderItsName(bool rename, bool bin, bool stillOpen) {
+    var fs = this._CreateFs($$"""{ "duplication": 2, "trash": { "enabled": {{(bin ? "true" : "false")}} } }""");
+    _CreateWithContent(fs, "ghost.bin", [1, 1]);
+    fs.PollMembers();
+    this._volume2.IsOnline = false;
+    fs.PollMembers();
+    var handle = fs.Open("ghost.bin", AccessMode.ReadWrite, ShareMode.None);
+    fs.Write(handle, [7, 7], 0, WriteMode.Normal);
+    this._volume2.IsOnline = true;
+    this._volume2.BeforeOperation = (op, path) => {
+      if (op == VolumeOp.EnsureFolder && path.Contains("/conflicts"))
+        throw new PoolFsException(PoolFsError.AccessDenied, "conflicts/ is refused");
+    };
+    fs.PollMembers();
+    if (!stillOpen)
+      fs.Close(handle);
+
+    if (rename)
+      fs.Rename("ghost.bin", "moved.bin", RenameFlags.None);
+    else
+      fs.Unlink("ghost.bin");
+
+    foreach (var volume in new[] { this._volume1, this._volume2 })
+      this._AnyCopy(volume, "ghost.bin").Should().BeNull("the name is gone, on the stale copy too");
+
+    if (stillOpen)
+      fs.Close(handle);
+    if (!rename)
+      return;
+
+    var reader = fs.Open("moved.bin", AccessMode.Read, ShareMode.Read);
+    var seen = new byte[2];
+    fs.Read(reader, seen, 0);
+    fs.Close(reader);
+    seen.Should().Equal(new byte[] { 7, 7 }, "the stale copy moved along, and is still known to be stale");
+
+    this._volume2.BeforeOperation = null;
+    fs.RunScrub();
+    fs.CreateScheduler().Quiesce();
+    foreach (var volume in new[] { this._volume1, this._volume2 })
+      this._AnyCopy(volume, "moved.bin").Should().Equal(new byte[] { 7, 7 }, "it is replaced once its disk lets it");
+  }
+
+  [TestCase(false)]
+  [TestCase(true)]
+  [Category("Exception")]
+  public void Return_GivenReplacingTheStaleCopyBreaksOffHalfWay_ThenThePartialCopyNeverWins(bool cannotBeRemoved) {
+    // a store without an atomic rename is written under the real name, so a copy that breaks off stays there
+    this._volume2 = new(Guid.NewGuid(), "v2", "PHYS-2", capacity: 1L << 20) {
+      Caps = BackendCaps.RandomRead | BackendCaps.RandomWrite | BackendCaps.DurableFlush | BackendCaps.List | BackendCaps.Delete | BackendCaps.Timestamps
+    };
+    var fs = this._CreateFs();
+    this._volume1.Seed("torn.bin", false, [1, 1, 1, 1]);
+    this._volume2.Seed("torn.bin", true, [1, 1, 1, 1]);
+    fs.PollMembers();
+    this._volume2.IsOnline = false;
+    fs.PollMembers();
+    var handle = fs.Open("torn.bin", AccessMode.ReadWrite, ShareMode.None);
+    fs.Write(handle, [7, 7, 7, 7], 0, WriteMode.Normal);
+    fs.Close(handle);
+    Thread.Sleep(30); // the partial copy must look measurably newer
+
+    var broken = 0;
+    this._volume2.BeforeOperation = (op, path) => {
+      if (op == VolumeOp.OpenWrite && path == "torn.bin" && broken++ == 0)
+        this._volume2.InjectPartialWrite(1);
+      else if (op == VolumeOp.Delete && path == "torn.bin" && cannotBeRemoved && broken > 0)
+        throw new PoolFsException(PoolFsError.AccessDenied, "the partial copy is held");
+    };
+    this._volume2.IsOnline = true;
+    fs.PollMembers();
+
+    broken.Should().BePositive("the replacement was tried");
+    this._AnyCopy(this._volume1, "torn.bin").Should().Equal(new byte[] { 7, 7, 7, 7 }, "a copy that broke off is no version of the file");
+    var reader = fs.Open("torn.bin", AccessMode.Read, ShareMode.Read);
+    var seen = new byte[4];
+    fs.Read(reader, seen, 0).Should().Be(4);
+    fs.Close(reader);
+    seen.Should().Equal(new byte[] { 7, 7, 7, 7 }, "and it is not read");
+
+    this._volume2.BeforeOperation = null;
+    fs.RunScrub();
+    fs.CreateScheduler().Quiesce();
+    foreach (var volume in new[] { this._volume1, this._volume2 })
+      this._AnyCopy(volume, "torn.bin").Should().Equal(new byte[] { 7, 7, 7, 7 }, "the returned disk catches up once it can be written");
+  }
+
   [Test]
   [Category("EdgeCase")]
   public void Rename_GivenItReplacesANewerFileWhileAMemberIsAway_ThenTheReplacedFileDoesNotReturn() {
