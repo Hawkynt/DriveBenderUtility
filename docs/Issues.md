@@ -2922,6 +2922,22 @@ The dashboard's Settings has sliders for `integrity.parity` and `integrity.block
 saying what the position costs and buys, and both now follow a live reload: indexes built from then
 on use the new strength, and existing ones keep the parity they record.
 
+### Open: a lost disk's copies are not restored until it returns or the pool is mounted again
+
+Found while writing the questions of the dashboard (PRD § 6.13.1). The healer looks for missing copies at a
+mount, when a member returns, when settings are applied and on request, but not when a member is lost. Measured with
+three disks, 2 copies and 1000 files: 30 s after one disk had gone, all 1000 still had one copy and no repair
+was pending; requested, it restored all of them. README says that the pool heals itself back in this case.
+Until that is decided (copying at once would also answer a cable that was loose for a moment with hours of
+copying), `dbmount pool health <pool> --fix` or a new mount starts the repair.
+
+### Open: the health check ignores a folder's own duplication level
+
+It compares every file with the level of the pool. With 2 copies for the pool, 1 for one folder and 3 for another, five
+whole files in the first folder were reported as having too few copies. The other way round, by the code, a file of
+the third folder that has lost one of its three copies is not reported. The engine itself keeps the levels of the
+folders. The copy count of the overview (`FR-UI-PROTECT`) has to use them too.
+
 ### Resolved: one drive that stopped answering froze the dashboard for every pool
 
 Reproduced with a pool that has a member on a mount whose process is stopped (`SIGSTOP`): the frames

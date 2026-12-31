@@ -926,6 +926,139 @@ parallel settings store.
   can manage running mounts without hosting the engine itself; it degrades to
   read-only status display if the daemon isn't running.
 
+#### 6.13.1 What the dashboard answers (`FR-UI-ANSWERS`, Must)
+The overview, the alarms and the analysis exist to answer the questions below. Whatever none of them
+needs is not on those pages. Every answer names the time of the measurement behind it, and "not known"
+is an answer of its own: it is never shown as zero, as good or as empty.
+
+| Who asks | Question | Requirement | Measurements (table below) |
+| --- | --- | --- | --- |
+| administrator | Is every file protected? | `FR-UI-PROTECT` | copy count |
+| administrator | What happens if this disk fails? | `FR-UI-LOSS` | copy count, free space, throughput |
+| administrator | Which disk gets worse? | `FR-UI-TREND` | disk health, response time |
+| administrator | When is the pool full? | `FR-UI-FORECAST` | free and total space |
+| administrator | What needs attention, and since when? | `FR-UI-ALARMS` | alarms |
+| administrator | What changed, and who or what changed it? | `FR-UI-CHANGES` | change log |
+| analyst | How do throughput, operations, response time, cache hits, temperature and fill level develop? | `FR-UI-CHARTS` | everything in the history (§6.16) |
+| analyst | How do the disks compare? | `FR-UI-COMPARE` | the same, per member |
+| analyst | Where is the bottleneck? | `FR-UI-BOTTLENECK` | operations under way, held back by limits |
+
+**Requirements** (all Must)
+
+- **`FR-UI-PROTECT`** A file is protected when it has as many current copies as its folder asks for.
+  Copies on one physical disk are one copy unless the pool allows that, and a copy that missed a write
+  is none. Shown are files and bytes that are protected, that have
+  too few copies, and that have no reachable copy, plus the list of the last two (the first 10,000 paths
+  and the number of the others). A file still being written is counted as such. Parity, snapshots and the
+  recycle bin are not copies.
+- **`FR-UI-LOSS`** The answer is per physical disk, since all its members fail together: files and bytes
+  that would be lost; those left on a single disk; bytes to copy until every file is protected again;
+  whether they fit by the rules of placement (other disk, role, reserve); and how long the copying takes
+  at least. The healer copies one file after another and pauses for a second after 16 of them, so the
+  time is bytes / speed plus one second per 16 files. The speed is that of the slowest disk involved, its
+  highest minute in the last 30 days, capped by its limits. Without a measured speed no time is given.
+  Repair starts when the disk returns, at the next mount or on request, not by itself on the loss; the
+  overview says so and offers it.
+- **`FR-UI-TREND`** A disk gets worse when, compared with 30 days ago, its reallocated sectors, pending
+  sectors or media errors have grown; when its spare has shrunk; when its temperature averaged over the
+  last week is 5 °C or more above that of the four weeks before; or when its median response time has
+  risen by two classes or more over the same periods, with at least 1000 operations in each. Wear is
+  answered with the date on which it reaches 100% at the pace of the last 90 days. A disk whose values
+  cannot be read is "not known", with the reason.
+- **`FR-UI-FORECAST`** A pool is full when a new file no longer gets its copies, which is earlier than when
+  no byte is free. With `D` copies and the free space `f` of each physical disk less its reserves, the room for files
+  is the largest `x` for which the sum of `min(f, x)` is at least `D · x`; with fewer disks than `D`, their
+  number takes its place. The growth is that of the used bytes in the last 28 days, divided by `D`. Its
+  mean gives the date; the range comes from the growth over every 7 days within them, the 90th percentile
+  for the earliest and the 10th for the latest date, which stays open when that one does not grow. Days on
+  which a member was missing or the set of members changed do not count. No date is given with fewer than
+  14 days of measurements, without growth, or beyond 5 years. `D` is the pool's own level; folders with
+  another level make the answer approximate, which it says.
+- **`FR-UI-ALARMS`** An alarm has a level (critical, warning), a beginning and an end. One that ends and
+  begins again within 24 hours is one entry with a count. An acknowledged alarm is quiet until its level
+  rises or it begins anew after those 24 hours. The alarms are kept across restarts.
+
+  | Alarm | Level | Begins | Ends |
+  | --- | --- | --- | --- |
+  | files without a reachable copy | critical | found by the copy count | a count finds none |
+  | disk offline or silent | warning | 10 s without an answer | 60 s of answers |
+  | too few copies | warning | found by the copy count and no repair under way | a count finds none |
+  | disk health | warning; critical when failing | classified warning or failing | two readings in a row are better; for temperature, 5 °C below the limit |
+  | disk gets worse (`FR-UI-TREND`) | warning | the trend holds | it no longer holds |
+  | pool nearly full | warning; critical | full within 30 days or less than 5% room; less than 1% room | one percentage point above |
+  | repair failed | critical | a damaged file has no intact copy and too little parity | it is repaired or deleted |
+  | pool stopped without an unmount | critical | its process is gone, its registration is not | it is mounted again |
+
+- **`FR-UI-CHANGES`** Each entry has the time, the pool, what was changed, the old and the new value,
+  and by what: the dashboard, the command line with the account that ran it, or the pool itself. The dashboard has
+  one token and no accounts, so it cannot say who. Logged are settings, roles and limits; members added,
+  removed, replaced, lost and returned; mounts and unmounts; repairs with their result; snapshots taken
+  and deleted; and the emptying of the bin. A secret never gets in: a credential appears by its
+  name, and the account and password in a member's address are cut out.
+- **`FR-UI-CHARTS`** Ranges from one hour to everything there is. A gap stays a gap. A condensed point
+  shows its lowest and highest value. Response time is shown as median and 95th percentile, each as the
+  upper bound of its class ("up to 8 ms"). Lost and returned members, repairs and changed settings are
+  marked from the change log.
+- **`FR-UI-COMPARE`** One small chart per disk, side by side, with the same scale and one unit per axis.
+- **`FR-UI-BOTTLENECK`** The bottleneck of a period is the disk with the most operations under way, if it
+  has at least one on average and more than half of the pool's. When its limits held it back for longer
+  than it worked, the limit is named instead. Otherwise the answer is that no disk holds the pool back.
+- **`FR-UI-EXPORT`** What a chart shows is exported as CSV with the same points: times in UTC (ISO 8601),
+  units in the header, a decimal point in every language, and an empty field for a gap.
+
+**Measurements**
+
+| Measurement | How often | Kept | Cost |
+| --- | --- | --- | --- |
+| Throughput, operations, response time, cache hits, free and total space, reachable | every 5 s | 5 s for 3 days, 1 min for 30 days, 1 h for 5 years (§6.16) | about 70 MB for four members |
+| Disk health: temperature, wear, spare, sectors, media errors | every 5 min, repeated in the frames between | as above | one `smartctl` per member, beside the statistics |
+| Response time classes: operations per second in each of 15 classes, up to 0.125 ms and doubling to 1024 ms, and above | every 5 s, zeros included | as above, without extremes | with the next row about 50 MB for four members |
+| Operations under way (time spent in calls / time passed) and held back by limits, per member | every 5 s | as above | see above |
+| Copy count: files, bytes and largest file per combination of physical disks and level asked for | see below | the last result; files and bytes with too few copies also in the history | lists every folder: 1.1 s per 100,000 files with two copies (SSD, names cached) |
+| Alarms | judged once a second, from what is already measured | the open ones and 1000 ended ones | below 1 MB |
+| Change log | on each change | the newest 8 MiB per pool | one line per change |
+
+- **Why classes.** A percentile cannot be averaged, operations per class can: the 95th percentile of
+  a year is as exact as that of a minute. The average response time of §6.16 is a smoothed one, made for
+  placement, and cannot give a percentile.
+- **The limits of §6.16 hold.** With the new values, frames of 5 s reach back less than 3 days from
+  12 members on; at 24 members the levels keep about 1.4 days, 17 days and 3.5 years.
+- **The copy count** runs in the process of the mounted pool, beside its I/O: a minute after the mount,
+  when a member is lost or returns, when a repair has run dry, on request, and otherwise once a day. It
+  rests at least ten times as long as the last one took, unless it is requested. It holds one folder at a
+  time, so its memory does not grow with the pool, and a silent member ends it without a result.
+- **After a loss** the files that were only on the lost disk can no longer be listed, so they are taken
+  from the last count before it. An unmounted pool shows its last count, with its age.
+- Alarms, change log and last count lie beside the history and follow its rules: written by whoever
+  notices the change, a torn end costs that entry only, and a full disk never disturbs the pool.
+
+**Scenarios**
+
+| Requirement | Given | When | Then |
+| --- | --- | --- | --- |
+| `FR-UI-PROTECT` | a pool with 2 copies, one folder set to 1 | every file is whole | everything is protected, the files of that folder included |
+| `FR-UI-PROTECT` | a copy that was deleted on its disk by hand | the next count is done | the file is in the list, with the time of the count |
+| `FR-UI-PROTECT` | an unmounted pool counted yesterday | the overview is opened | yesterday's numbers with their age, no drive is walked |
+| `FR-UI-LOSS` | three disks, 2 copies, one file with a single copy | its disk is asked about | one file lost; the others named as left on a single disk |
+| `FR-UI-LOSS` | the answer for a disk was given | that disk is taken out of the running pool | exactly the files named cannot be read, and repair copies the bytes named |
+| `FR-UI-LOSS` | two disks, 2 copies | either is asked about | nothing lost, no room to repair: there is no other disk |
+| `FR-UI-LOSS` | two members on one disk | that disk is asked about | one answer covering both |
+| `FR-UI-TREND` | 8 reallocated sectors for a year | the disk is judged | its health is a warning, but it does not get worse |
+| `FR-UI-TREND` | `smartctl` may not open the disk | the disk is judged | "not known" and the reason, not "healthy" |
+| `FR-UI-FORECAST` | 1 copy, 10 GB more each day, 600 GB free | the forecast is made | 60 days, earliest and latest the same |
+| `FR-UI-FORECAST` | 1 copy, 200 GB every tenth day (three times in the 28 days), 2000 GB free | the forecast is made | 93 days, 70 at the earliest, the latest open |
+| `FR-UI-FORECAST` | a pool that shrinks, or 13 days of measurements | the forecast is made | no date, and why |
+| `FR-UI-FORECAST` | 2 copies, disks with 4 TB and 1 TB free | the room is asked for | 1 TB of files, not 2.5 TB |
+| `FR-UI-ALARMS` | a disk that drops out ten times in an hour | the alarms are opened | one entry, count 10, with its first beginning |
+| `FR-UI-ALARMS` | an acknowledged health warning | the disk is classified as failing | the alarm is back, critical |
+| `FR-UI-CHANGES` | a share whose address holds a password | it is added and its limit is changed | both entries are there, the password is in no file |
+| `FR-UI-CHARTS` | a member silent for an hour | the day is shown | a gap in its line, not a zero |
+| `FR-UI-CHARTS` | 990 operations of 1 ms and 10 of 200 ms in a minute | the minute is shown | median and 95th percentile up to 1 ms, and the 10 in their class |
+| `FR-UI-COMPARE` | an SSD and a hard disk | they are compared | both charts have the same scale and unit |
+| `FR-UI-BOTTLENECK` | three disks, one answering ten times slower, under steady writes | the period is analysed | that disk is named |
+| `FR-UI-BOTTLENECK` | a disk held to 1 MiB/s | files are copied to it | its limit is named, not the disk |
+| `FR-UI-EXPORT` | a chart with a gap, German locale | it is exported | the same points, decimal points, an empty field in the gap |
+
 ### 6.14 Optional per-pool trash (CMP-TRASH)
 `FR-TRASH` (Should): when enabled for a pool, `Unlink`/`RemoveDir` moves items to
 a hidden pool trash (`.drivebenderutility/trash/…`, kept out of the mounted
