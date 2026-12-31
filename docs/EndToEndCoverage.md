@@ -7,9 +7,9 @@ real filesystem driver and a real browser.
 `.trx` results of the Windows and Linux CI jobs. Do not edit it by hand — a hand-kept matrix
 drifts the moment a test is added or starts failing, and then quietly misleads.
 
-Generated from run: [52902349072](https://github.com/Hawkynt/DriveBenderUtility/actions/runs/52902349072).
+Generated from run: [52965407619](https://github.com/Hawkynt/DriveBenderUtility/actions/runs/52965407619).
 
-254 scenarios — 234 passing on at least one target, 0 failing.
+257 scenarios — 237 passing on at least one target, 0 failing.
 
 | Area | Scenario | What it covers | Windows | Linux |
 | --- | --- | --- | :---: | :---: |
@@ -77,6 +77,8 @@ Generated from run: [52902349072](https://github.com/Hawkynt/DriveBenderUtility/
 | HeterogeneousDevice | `SlowMember_WhenItRunsCompletelyOutOfSpace_ThenTheRefusalIsCleanAndStoredDataIsIntact` | Filling the only disk in a pool right up is refused cleanly, and everything already stored stays readable and whole. | skipped | skipped |
 | HeterogeneousDevice | `Tiering_GivenTheCapacityDiskIsGenuinelySlow_ThenAWriteBurstRunsAtTheFastTiersPace` | With a genuinely slow capacity disk behind a fast landing zone, a write burst still runs at the fast tier's pace rather than the slow disk's. | skipped | skipped |
 | HeterogeneousDevice | `Tiering_WhenTheBurstDrainsDownToTheSlowDisk_ThenEveryByteArrivesIntact` | Everything the fast tier absorbed arrives byte-for-byte on the slow capacity disk when the drainer moves it down. | skipped | skipped |
+| History | `History_GivenAnUnknownMetric_ThenTheReasonIsAnswered` | A history request that makes no sense is refused with a reason instead of an empty answer. | pass | pass |
+| History | `History_GivenTheMountProcessIsKilled_ThenWhatWasMeasuredIsKeptAndItGoesOn` | What a pool measured is still there after its process was killed and the pool mounted again, and measuring goes on; the history can be read while the pool is unmounted. | pass | pass |
 | IdleMember | `Idle_GivenADiskJoinedAsIdle_ThenItTakesNothingUntilAnotherDiskIsRetiredOntoIt` | A disk joined as idle takes no new files, and retiring another disk moves that disk's files onto it. | pass | pass |
 | LargeFile | `LargeFile_GivenItExceedsTwoGiB_ThenItsLengthIsReportedInFull` | A file larger than 2 GiB reports its true length rather than a 32-bit wrapped one. | pass | pass |
 | LargeFile | `LargeFile_GivenReadsAroundTheThirtyTwoBitBoundaries_ThenEveryByteIsCorrect` | Reads on both sides of the 2 GiB and 4 GiB-relevant boundaries return the right bytes. | pass | pass |
@@ -267,6 +269,7 @@ Generated from run: [52902349072](https://github.com/Hawkynt/DriveBenderUtility/
 | WebUi | `Dashboard_WhenOpenedWithTheToken_ThenItRendersThePoolWithoutScriptErrors` | , when Opened With The Token , then It Renders The Pool Without Script Errors | pass | pass |
 | WebUi | `Dashboard_WhenTheLiveStreamConnects_ThenTheIndicatorReportsItAsLive` | , when The Live Stream Connects , then The Indicator Reports It As Live | pass | pass |
 | WebUi | `RecycleBin_WhenOpenedFromThePoolCard_ThenItRendersTheBinWithoutScriptErrors` | , when Opened From The Pool Card , then It Renders The Bin Without Script Errors | pass | pass |
+| WebUi | `Settings_GivenJsonNestedTooDeeply_WhenSaved_ThenTheDialogSaysSoAndStaysOpen` | Given Json Nested Too Deeply , when Saved , then The Dialog Says So And Stays Open | pass | pass |
 
 `skipped` marks a scenario the platform cannot express or one deliberately held back against a
 known defect — the reason travels with the test, in its `Assert.Ignore`/`[Ignore]` text.

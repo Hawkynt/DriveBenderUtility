@@ -47,6 +47,21 @@ public class PoolDeletePurgeTests {
 
   [Test]
   [Category("HappyPath")]
+  public void Delete_GivenPoolWithAHistory_ThenItsHistoryGoesButForgettingKeepsIt([Values] bool forget) {
+    var manifest = this._CreatePoolWithData();
+    var file = Path.Combine(History.PoolHistory.DirectoryOf(this._host.ConfigRoot, manifest.PoolId), "00000001.5s.hist");
+    this._host.AddFile(file, "history");
+
+    if (forget)
+      this._lifecycle.Forget(manifest);
+    else
+      this._lifecycle.Delete(manifest, purgeData: false);
+
+    this._host.FileExists(file).Should().Be(forget, "a forgotten pool can be recovered, a deleted one cannot");
+  }
+
+  [Test]
+  [Category("HappyPath")]
   public void Delete_GivenPool_WhenPurged_ThenDataWipedAndRegistryGone() {
     var manifest = this._CreatePoolWithData();
 

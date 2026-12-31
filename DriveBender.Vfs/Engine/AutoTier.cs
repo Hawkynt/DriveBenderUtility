@@ -1,6 +1,4 @@
-﻿using System.Diagnostics;
-
-namespace DivisonM.Vfs.Engine;
+﻿namespace DivisonM.Vfs.Engine;
 
 /// <summary>
 /// Latency-measuring decorator over a member: every storage-touching operation — including the
@@ -67,6 +65,14 @@ public sealed class MeasuredVolumeIO(IVolumeIO inner, TimeProvider? time = null)
     }
   }
 
+  /// <summary>Bytes of file content read from the member since it was opened.</summary>
+  public long BytesRead => Interlocked.Read(ref this._bytesRead);
+
+  /// <summary>Bytes of file content written to the member since it was opened.</summary>
+  public long BytesWritten => Interlocked.Read(ref this._bytesWritten);
+
+  private long _bytesRead, _bytesWritten;
+
   private void _Record(int kind, double milliseconds) {
     lock (this._lock) {
       this._ewmaMs[kind] = this._samplesOf[kind] == 0 ? milliseconds : _ALPHA * milliseconds + (1 - _ALPHA) * this._ewmaMs[kind];
@@ -83,11 +89,11 @@ public sealed class MeasuredVolumeIO(IVolumeIO inner, TimeProvider? time = null)
   public void RecordMetadataLatency(double milliseconds) => this._Record(_METADATA, milliseconds);
 
   private T _Timed<T>(int kind, Func<T> operation) {
-    var watch = Stopwatch.StartNew();
+    var started = this._time.GetTimestamp();
     try {
       return operation();
     } finally {
-      this._Record(kind, watch.Elapsed.TotalMilliseconds);
+      this._Record(kind, this._time.GetElapsedTime(started).TotalMilliseconds);
     }
   }
 
@@ -145,8 +151,16 @@ public sealed class MeasuredVolumeIO(IVolumeIO inner, TimeProvider? time = null)
     public override long Length => inner.Length;
     public override long Position { get => inner.Position; set => inner.Position = value; }
 
-    public override int Read(byte[] buffer, int offset, int count) => owner._Timed(_DATA, () => inner.Read(buffer, offset, count));
-    public override void Write(byte[] buffer, int offset, int count) => owner._Timed(_DATA, () => inner.Write(buffer, offset, count));
+    public override int Read(byte[] buffer, int offset, int count) {
+      var read = owner._Timed(_DATA, () => inner.Read(buffer, offset, count));
+      Interlocked.Add(ref owner._bytesRead, read);
+      return read;
+    }
+
+    public override void Write(byte[] buffer, int offset, int count) {
+      owner._Timed(_DATA, () => inner.Write(buffer, offset, count));
+      Interlocked.Add(ref owner._bytesWritten, count);
+    }
 
     // The span overloads must be forwarded too, not inherited. Stream's base versions serve a span
     // caller by renting an array, copying through it and returning it — so a wrapper that forwards
@@ -155,20 +169,23 @@ public sealed class MeasuredVolumeIO(IVolumeIO inner, TimeProvider? time = null)
     public override int Read(Span<byte> buffer) {
       // timed inline rather than through _Timed: a Span is a ref struct and cannot be captured by
       // the lambda that helper takes
-      var clock = System.Diagnostics.Stopwatch.StartNew();
+      var started = owner._time.GetTimestamp();
       try {
-        return inner.Read(buffer);
+        var read = inner.Read(buffer);
+        Interlocked.Add(ref owner._bytesRead, read);
+        return read;
       } finally {
-        owner.RecordLatency(clock.Elapsed.TotalMilliseconds);
+        owner.RecordLatency(owner._time.GetElapsedTime(started).TotalMilliseconds);
       }
     }
 
     public override void Write(ReadOnlySpan<byte> buffer) {
-      var clock = System.Diagnostics.Stopwatch.StartNew();
+      var started = owner._time.GetTimestamp();
       try {
         inner.Write(buffer);
+        Interlocked.Add(ref owner._bytesWritten, buffer.Length);
       } finally {
-        owner.RecordLatency(clock.Elapsed.TotalMilliseconds);
+        owner.RecordLatency(owner._time.GetElapsedTime(started).TotalMilliseconds);
       }
     }
     public override void Flush() => owner._Timed(_FLUSH, inner.Flush);

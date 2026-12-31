@@ -337,6 +337,7 @@ internal static class MountCommand {
     var entry = new MountEntry { PoolId = pool.PoolId, Name = pool.Name, Target = target, ProcessId = Environment.ProcessId, Backend = backend, StartedUtc = DateTime.UtcNow.ToString("O") };
     registry.Register(entry);
     var metrics = new MetricsPublisher(host);
+    var history = new HistoryRecorder(host.ConfigRoot);
     var smartCache = new MemberSmartCache(new SmartctlMonitor());
     using (mountHost) {
       var scheduler = fs.CreateScheduler();
@@ -346,7 +347,7 @@ internal static class MountCommand {
         // SMART is sampled on its own thread and only every few minutes; this hands the publish
         // whatever was last learned rather than shelling out to smartctl here
         smartCache.RefreshInBackground(ios, m => m.PhysicalVolumeId);
-        metrics.Publish(fs, entry, ios, smartCache.Current); // live snapshot for the serve daemon (§6.13)
+        history.Record(metrics.Publish(fs, entry, ios, smartCache.Current)); // live snapshot for the serve daemon (§6.13), and its history (§6.16)
       }, _METRICS_PACE);
       // NON-REENTRANT: the timer is armed for a single shot and re-armed at the END of each tick,
       // so a slow tick (a live reload) can never overlap the next one —
@@ -436,6 +437,7 @@ internal static class MountCommand {
 
     var fuseEntry = new MountEntry { PoolId = pool.PoolId, Name = pool.Name, Target = target, ProcessId = Environment.ProcessId, Backend = "fuse", StartedUtc = DateTime.UtcNow.ToString("O") };
     var fuseMetrics = new MetricsPublisher(host);
+    var fuseHistory = new HistoryRecorder(host.ConfigRoot);
     var fuseSmart = new MemberSmartCache(new SmartctlMonitor());
     var fuseConfig = config;
     MetricsLoop? fuseMetricsLoop = null;
@@ -444,7 +446,7 @@ internal static class MountCommand {
         registry.Register(fuseEntry);
         fuseMetricsLoop = new(() => {
           fuseSmart.RefreshInBackground(ios, m => m.PhysicalVolumeId);
-          fuseMetrics.Publish(fs, fuseEntry, ios, fuseSmart.Current);
+          fuseHistory.Record(fuseMetrics.Publish(fs, fuseEntry, ios, fuseSmart.Current));
         }, _METRICS_PACE);
       },
       stopRequested: () => registry.StopRequested(pool.PoolId),

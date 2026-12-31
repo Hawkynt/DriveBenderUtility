@@ -10,6 +10,9 @@ public sealed record ActivityRow(string Kind, string Path, long Bytes, string? F
 /// <summary>One member's measured latency for the dashboard (placement and read routing weigh it).</summary>
 public sealed record MemberLatencyRow(Guid MemberId, double AvgMs, long Samples);
 
+/// <summary>What one member moved since the mount: file content only, copies and repairs included.</summary>
+public sealed record MemberTrafficRow(Guid MemberId, long ReadBytes, long WrittenBytes);
+
 /// <summary>
 /// One member's live free/total space, tracked by the POOL and published in the snapshot — the
 /// manager reads this instead of probing disks itself (the pool already refreshes it cyclically).
@@ -50,6 +53,8 @@ public sealed record MetricsSnapshot {
   public long ReadBytes { get; init; }
   public long WrittenBytes { get; init; }
   public double CacheHitRate { get; init; }
+  public long CacheHits { get; init; }
+  public long CacheMisses { get; init; }
   public long DirtyFiles { get; init; }
   public long DrainedFiles { get; init; }
   public long RecoveredOperations { get; init; }
@@ -65,6 +70,7 @@ public sealed record MetricsSnapshot {
   public required string StampUtc { get; init; }
   public IReadOnlyList<ActivityRow> RecentActivity { get; init; } = [];
   public IReadOnlyList<MemberLatencyRow> MemberLatencies { get; init; } = [];
+  public IReadOnlyList<MemberTrafficRow> MemberTraffic { get; init; } = [];
   public IReadOnlyList<MemberSpaceRow> MemberSpace { get; init; } = [];
   public IReadOnlyList<MemberHealthRow> MemberHealth { get; init; } = [];
 }
@@ -75,7 +81,7 @@ public sealed class MetricsPublisher(IHostEnvironment host) {
   private string _Directory => Path.Combine(host.ConfigRoot, "mounts");
   private string _Path(Guid poolId) => Path.Combine(this._Directory, $"{poolId:D}.metrics.json");
 
-  public void Publish(PoolFileSystem fs, MountEntry entry, IReadOnlyList<IVolumeIO>? members = null,
+  public MetricsSnapshot Publish(PoolFileSystem fs, MountEntry entry, IReadOnlyList<IVolumeIO>? members = null,
     IReadOnlyDictionary<Guid, SmartStatus>? health = null) {
     var metrics = fs.GetMetrics();
     var stats = fs.StatFs();
@@ -86,6 +92,8 @@ public sealed class MetricsPublisher(IHostEnvironment host) {
       ReadBytes = metrics.ReadBytes,
       WrittenBytes = metrics.WrittenBytes,
       CacheHitRate = metrics.CacheHitRate,
+      CacheHits = metrics.CacheHits,
+      CacheMisses = metrics.CacheMisses,
       DirtyFiles = metrics.DirtyFiles,
       DrainedFiles = metrics.DrainedFiles,
       RecoveredOperations = metrics.RecoveredOperations,
@@ -101,6 +109,9 @@ public sealed class MetricsPublisher(IHostEnvironment host) {
       MemberLatencies = members == null
         ? []
         : [.. members.OfType<MeasuredVolumeIO>().Select(m => new MemberLatencyRow(m.MemberId, Math.Round(m.AverageLatencyMs, 2), m.Samples))],
+      MemberTraffic = members == null
+        ? []
+        : [.. members.OfType<MeasuredVolumeIO>().Select(m => new MemberTrafficRow(m.MemberId, m.BytesRead, m.BytesWritten))],
       // per-member free/total from the engine's own live view — no disk probing needed downstream
       MemberSpace = members == null
         ? []
@@ -119,6 +130,8 @@ public sealed class MetricsPublisher(IHostEnvironment host) {
     } catch (IOException) {
       // metrics are best-effort; never let publishing perturb I/O
     }
+
+    return snapshot;
   }
 
   public void Remove(Guid poolId) {

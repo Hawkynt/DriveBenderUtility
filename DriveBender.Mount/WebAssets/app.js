@@ -1185,13 +1185,13 @@ async function settingsDialog(pool) {
     }
 
     // 2) settings: raw JSON overrides the form when edited
-    let out;
+    let json;
     if (rawEdited) {
-      const text = area.value.trim();
-      if (!text) out = {};
-      else { try { out = JSON.parse(text); } catch (e) { return "Advanced JSON is not valid: " + e.message; } }
+      // sent as typed: writing a parsed document back overflows the stack when it is nested deeply
+      json = area.value.trim() || "{}";
+      try { JSON.parse(json); } catch (e) { return "Advanced JSON is not valid: " + e.message; }
     } else {
-      out = JSON.parse(JSON.stringify(cfg)); // preserve keys not covered by the form
+      const out = JSON.parse(JSON.stringify(cfg)); // preserve keys not covered by the form
       for (const { f, input } of controls) {
         const v = input.value.trim();
         if (v === "") { deletePath(out, f.path); continue; }
@@ -1201,8 +1201,9 @@ async function settingsDialog(pool) {
         else if (f.type === "number") setPath(out, f.path, parseFloat(v));
         else setPath(out, f.path, v);
       }
+      json = JSON.stringify(out);
     }
-    const r = await post("/api/pool/config?pool=" + pool.id, { json: JSON.stringify(out) });
+    const r = await post("/api/pool/config?pool=" + pool.id, { json });
     return r.ok ? null : "Settings were rejected" + (r.error ? ": " + r.error : "") + ".";
   }, "Save settings");
 }
