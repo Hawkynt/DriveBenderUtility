@@ -48,6 +48,18 @@ public class HistoryRecorderTests {
   }
 
   [Test]
+  [Category("HappyPath")]
+  public void Sample_GivenTheCopiesWereCounted_ThenTheShortFilesAreKept() {
+    var sampler = new MeasurementSampler();
+    _Value(sampler.Sample(_Snapshot(), _NOW, TimeSpan.Zero), HistoryMetric.ShortFiles).Should().BeNull("nobody counted yet, which is not none");
+
+    var frame = sampler.Sample(_Snapshot() with { ShortFiles = 3, ShortBytes = 4096 }, _NOW.AddSeconds(5), TimeSpan.FromSeconds(5));
+
+    _Value(frame, HistoryMetric.ShortFiles).Should().Be(3);
+    _Value(frame, HistoryMetric.ShortBytes).Should().Be(4096);
+  }
+
+  [Test]
   [Category("EdgeCase")]
   public void Sample_GivenLessThanFiveSeconds_ThenThereIsNoFrame() {
     var sampler = new MeasurementSampler();

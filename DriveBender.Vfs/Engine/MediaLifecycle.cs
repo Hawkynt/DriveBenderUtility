@@ -24,9 +24,13 @@ public sealed record MediaLifecycleReport(int FilesMoved, int CopiesCreated, int
 /// owed to a member it is not told about — so it only runs when the full list is given, never with
 /// just the members that happen to be online.
 /// </param>
+/// <param name="levelOf">The duplication level of a folder, where folders have one of their own; null when all have the pool's.</param>
 public sealed class MediaLifecycle(IReadOnlyList<IVolumeIO> members, Journal journal, int duplicationLevel, bool allowSamePhysical = false,
   Action<IVolumeIO, long>? admit = null, IReadOnlyDictionary<Guid, MemberRole>? roles = null,
-  IReadOnlyCollection<Guid>? poolMemberIds = null) {
+  IReadOnlyCollection<Guid>? poolMemberIds = null, Func<string, int>? levelOf = null) {
+
+  /// <summary>The copies a file is owed: what its folder asks for, or the pool's level where nothing else is known.</summary>
+  private int _LevelOf(string path) => levelOf?.Invoke(PoolPaths.GetParent(path)) ?? duplicationLevel;
 
   private sealed record Copy(IVolumeIO Member, string Path, bool Shadow);
 
@@ -58,8 +62,8 @@ public sealed class MediaLifecycle(IReadOnlyList<IVolumeIO> members, Journal jou
   /// <summary>Files that are below their duplication level or missing a primary (read-only audit for health checks).</summary>
   public int CountUnderDuplicated() {
     var count = 0;
-    foreach (var (_, copies) in this._EnumerateLogicalFiles())
-      if (this._Coverage(copies) < duplicationLevel || !copies.Any(c => !c.Shadow))
+    foreach (var (path, copies) in this._EnumerateLogicalFiles())
+      if (this._Coverage(copies) < this._LevelOf(path) || !copies.Any(c => !c.Shadow))
         ++count;
 
     return count;
@@ -537,7 +541,8 @@ public sealed class MediaLifecycle(IReadOnlyList<IVolumeIO> members, Journal jou
       }
 
       // create missing shadow copies up to the duplication level (FixMissingShadowCopies) — streamed
-      while (distinctDomains < duplicationLevel) {
+      var level = this._LevelOf(path);
+      while (distinctDomains < level) {
         var size = _Size(copies[0]);
         var target = this._ChooseTarget(copies, size, null, retiring: false);
         if (target == null)
@@ -558,7 +563,7 @@ public sealed class MediaLifecycle(IReadOnlyList<IVolumeIO> members, Journal jou
     }
 
     context.Step(done, files.Count, "done");
-    DriveBender.Logger($"Restored pool: {created} copy(ies) created/promoted to reach duplication level {duplicationLevel}");
+    DriveBender.Logger($"Restored pool: {created} copy(ies) created/promoted to reach the duplication level");
     return new(0, created, 0);
   }
 
@@ -639,7 +644,7 @@ public sealed class MediaLifecycle(IReadOnlyList<IVolumeIO> members, Journal jou
     var left = this.CountUnderDuplicated();
     context.Step(owedAtStart, owedAtStart, "done");
     var restored = Math.Max(0, owedAtStart - left);
-    DriveBender.Logger($"Restored pool through its healer: {restored} file(s) brought back to duplication level {duplicationLevel}, {left} still owed");
+    DriveBender.Logger($"Restored pool through its healer: {restored} file(s) brought back to their duplication level, {left} still owed");
     return new(0, restored, 0);
   }
 

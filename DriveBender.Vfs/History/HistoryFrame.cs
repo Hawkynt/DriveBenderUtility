@@ -18,6 +18,8 @@ public enum HistoryMetric : byte {
   PendingSectors = 14,
   MediaErrors = 15,
   Operations = 16,
+  ShortFiles = 17,
+  ShortBytes = 18,
 }
 
 /// <summary>One value of one metric for one subject (a member, or <see cref="HistoryFrame.Pool"/>); condensed ones keep their extremes.</summary>

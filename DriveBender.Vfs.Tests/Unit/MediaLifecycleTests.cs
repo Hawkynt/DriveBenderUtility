@@ -48,6 +48,22 @@ public class MediaLifecycleTests {
 
   [Test]
   [Category("HappyPath")]
+  public void RestorePool_GivenFoldersWithTheirOwnLevel_WhenRestored_ThenEachGetsWhatItAsksFor() {
+    foreach (var folder in new[] { "scratch", "docs", "photos" })
+      this._v1.Seed($"{folder}/f.bin", false, _Bytes(1, 2, 3));
+
+    var lifecycle = new MediaLifecycle([this._v1, this._v2, this._v3], this._journal, 2,
+      levelOf: folder => folder switch { "scratch" => 1, "photos" => 3, _ => 2 });
+
+    lifecycle.CountUnderDuplicated().Should().Be(2, "one copy is all the scratch folder asks for");
+    lifecycle.RestorePool().CopiesCreated.Should().Be(3, "one for docs and two for photos");
+    lifecycle.CountUnderDuplicated().Should().Be(0);
+    new[] { this._v2, this._v3 }.Count(v => v.GetContent("scratch/f.bin", true) != null).Should().Be(0);
+    new[] { this._v2, this._v3 }.Count(v => v.GetContent("photos/f.bin", true) != null).Should().Be(2);
+  }
+
+  [Test]
+  [Category("HappyPath")]
   public void ScatterAndRemove_GivenSingleCopyFiles_WhenRemoved_ThenDataMovedToOtherMembers() {
     this._v1.Seed("docs/a.txt", false, _Bytes(1, 2, 3));
     this._v1.Seed("docs/b.txt", false, _Bytes(4, 5));

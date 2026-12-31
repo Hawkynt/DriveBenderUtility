@@ -168,7 +168,7 @@ internal static class MountCommand {
   /// pool; the manager only relays): health scan, correcting fix, or duplication restore — all
   /// against the live engine's members, off the pump thread, result filed for the manager.
   /// </summary>
-  private static void _RunPoolOp(PoolFileSystem fs, PoolRef pool, IVolumeIO[] ios, PoolConfig config, MountRegistry registry, string id, string op) {
+  private static void _RunPoolOp(PoolFileSystem fs, PoolRef pool, IVolumeIO[] ios, PoolConfig config, MountRegistry registry, CopyCountLoop copies, string id, string op) {
     string json;
 
     // The manager cannot call into this process, so the two directions it needs — "stop" and "how
@@ -202,7 +202,7 @@ internal static class MountCommand {
       var duplication = Math.Max(1, config.Duplication ?? 1);
       var allowSamePhysical = config.Placement?.ShadowNeverSamePhysical == false;
       var media = new MediaLifecycle(ios, fs.Journal, duplication, allowSamePhysical, fs.AdmitBulk,
-        pool.Manifest.Members.ToDictionary(m => m.MemberId, m => m.Role));
+        pool.Manifest.Members.ToDictionary(m => m.MemberId, m => m.Role), levelOf: fs.Placement.DuplicationLevelFor);
       switch (op) {
         case "health" or "health-deep" or "fix": {
           // duplication is restored by the engine's own healer: this pool is being served, and only
@@ -218,6 +218,11 @@ internal static class MountCommand {
         case "restore": {
           var report = media.RestoreMounted(fs, context); // never behind the live engine's back
           json = System.Text.Json.JsonSerializer.Serialize(new { ok = true, copiesCreated = report.CopiesCreated });
+          break;
+        }
+        case "count-copies": {
+          var count = copies.CountNow(context);
+          json = System.Text.Json.JsonSerializer.Serialize(new { ok = true, countedUtc = count.Utc, seconds = count.Seconds });
           break;
         }
         case not null when op.StartsWith("snapshot-take:", StringComparison.Ordinal): {
@@ -343,11 +348,12 @@ internal static class MountCommand {
       var scheduler = fs.CreateScheduler();
       using var stop = new ManualResetEventSlim();
       var currentConfig = config;
+      using var copies = new CopyCountLoop(host, fs, pool.Manifest);
       using var metricsLoop = new MetricsLoop(() => {
         // SMART is sampled on its own thread and only every few minutes; this hands the publish
         // whatever was last learned rather than shelling out to smartctl here
         smartCache.RefreshInBackground(ios, m => m.PhysicalVolumeId);
-        history.Record(metrics.Publish(fs, entry, ios, smartCache.Current)); // live snapshot for the serve daemon (§6.13), and its history (§6.16)
+        history.Record(metrics.Publish(fs, entry, ios, smartCache.Current, copies.Latest)); // live snapshot for the serve daemon (§6.13), and its history (§6.16)
       }, _METRICS_PACE);
       // NON-REENTRANT: the timer is armed for a single shot and re-armed at the END of each tick,
       // so a slow tick (a live reload) can never overlap the next one —
@@ -363,7 +369,7 @@ internal static class MountCommand {
             currentConfig = _ReloadLive(host, store, fs, pool, ios) ?? currentConfig;
           foreach (var (opId, op) in registry.ConsumeOps(pool.PoolId)) { // manager-filed pool work runs HERE, in the pool's process
             var cfg = currentConfig;
-            new Thread(() => _RunPoolOp(fs, pool, ios, cfg, registry, opId, op)) { IsBackground = true }.Start();
+            new Thread(() => _RunPoolOp(fs, pool, ios, cfg, registry, copies, opId, op)) { IsBackground = true }.Start();
           }
         } catch (Exception e) {
           DriveBender.Logger($"[Warning]background pump tick failed: {e.Message}");
@@ -400,6 +406,7 @@ internal static class MountCommand {
 
       Console.WriteLine("Unmounting (flushing dirty state)…");
       metricsLoop.Dispose(); // before the engine goes and the snapshot is removed
+      copies.Dispose();
       unmountAction();
       // Housekeeping only, and bounded: a throttled member must not be able to hold the unmount
       // open. What is left behind is journalled and resumes on the next mount.
@@ -441,17 +448,20 @@ internal static class MountCommand {
     var fuseSmart = new MemberSmartCache(new SmartctlMonitor());
     var fuseConfig = config;
     MetricsLoop? fuseMetricsLoop = null;
+    CopyCountLoop? fuseCopies = null;
     return Linux.LinuxFuseMountHost.Run(fs, target, options.ReadOnly,
       onMounted: () => {
         registry.Register(fuseEntry);
+        fuseCopies = new(host, fs, pool.Manifest);
         fuseMetricsLoop = new(() => {
           fuseSmart.RefreshInBackground(ios, m => m.PhysicalVolumeId);
-          fuseHistory.Record(fuseMetrics.Publish(fs, fuseEntry, ios, fuseSmart.Current));
+          fuseHistory.Record(fuseMetrics.Publish(fs, fuseEntry, ios, fuseSmart.Current, fuseCopies.Latest));
         }, _METRICS_PACE);
       },
       stopRequested: () => registry.StopRequested(pool.PoolId),
       onUnmounted: () => {
         fuseMetricsLoop?.Dispose(); // or it would write the snapshot again
+        fuseCopies?.Dispose();
         registry.Unregister(pool.PoolId);
         fuseMetrics.Remove(pool.PoolId);
       },
@@ -460,7 +470,7 @@ internal static class MountCommand {
           fuseConfig = _ReloadLive(host, store, fs, pool, ios) ?? fuseConfig;
         foreach (var (opId, op) in registry.ConsumeOps(pool.PoolId)) {
           var cfg = fuseConfig;
-          new Thread(() => _RunPoolOp(fs, pool, ios, cfg, registry, opId, op)) { IsBackground = true }.Start();
+          new Thread(() => _RunPoolOp(fs, pool, ios, cfg, registry, fuseCopies!, opId, op)) { IsBackground = true }.Start();
         }
       });
 #endif

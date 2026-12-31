@@ -950,7 +950,7 @@ is an answer of its own: it is never shown as zero, as good or as empty.
   is none. Shown are files and bytes that are protected, that have
   too few copies, and that have no reachable copy, plus the list of the last two (the first 10,000 paths
   and the number of the others). A file still being written is counted as such. Parity, snapshots and the
-  recycle bin are not copies.
+  recycle bin are not copies. The files that are on one disk only are named per disk, the first 1,000.
 - **`FR-UI-LOSS`** The answer is per physical disk, since all its members fail together: files and bytes
   that would be lost; those left on a single disk; bytes to copy until every file is protected again;
   whether they fit by the rules of placement (other disk, role, reserve); and how long the copying takes
@@ -958,22 +958,30 @@ is an answer of its own: it is never shown as zero, as good or as empty.
   time is bytes / speed plus one second per 16 files. The speed is that of the slowest disk involved, its
   highest minute in the last 30 days, capped by its limits. Without a measured speed no time is given.
   Repair starts when the disk returns, at the next mount or on request, not by itself on the loss; the
-  overview says so and offers it.
-- **`FR-UI-TREND`** A disk gets worse when, compared with 30 days ago, its reallocated sectors, pending
+  overview says so and offers it. "Left on a single disk" are the files which the loss itself brings
+  down to one; what is copied are all copies owed after it, those missing before included. When not all
+  of it fits, no time is given.
+- **`FR-UI-TREND`** A disk gets worse when, between the first and the last reading of the last 30 days, its reallocated sectors, pending
   sectors or media errors have grown; when its spare has shrunk; when its temperature averaged over the
   last week is 5 °C or more above that of the four weeks before; or when its median response time has
-  risen by two classes or more over the same periods, with at least 1000 operations in each. Wear is
-  answered with the date on which it reaches 100% at the pace of the last 90 days. A disk whose values
-  cannot be read is "not known", with the reason.
+  risen by two classes or more over the same periods, with at least 1000 operations in each (not judged
+  until the response time classes are recorded). The temperature needs a day of readings in the last week
+  and a week of them in the four before. Wear is answered with the date on which it reaches 100% at the
+  pace of the last 90 days, given at least 14 days of it. A disk that is not connected or whose values
+  cannot be read is "not known", with the reason; that it got worse stays said.
 - **`FR-UI-FORECAST`** A pool is full when a new file no longer gets its copies, which is earlier than when
   no byte is free. With `D` copies and the free space `f` of each physical disk less its reserves, the room for files
   is the largest `x` for which the sum of `min(f, x)` is at least `D · x`; with fewer disks than `D`, their
   number takes its place. The growth is that of the used bytes in the last 28 days, divided by `D`. Its
   mean gives the date; the range comes from the growth over every 7 days within them, the 90th percentile
-  for the earliest and the 10th for the latest date, which stays open when that one does not grow. Days on
+  for the earliest and the 10th for the latest date, which stays open when that one does not grow; the
+  range always holds the date itself. Days without a mount count as days without growth, not as measured. Days on
   which a member was missing or the set of members changed do not count. No date is given with fewer than
   14 days of measurements, without growth, or beyond 5 years. `D` is the pool's own level; folders with
   another level make the answer approximate, which it says.
+- **`FR-UI-OVERVIEW`** Each pool begins with a verdict (nothing to do, nothing to do as far as is known,
+  needs attention, act now) and what it rests on. `GET /api/pool/overview?pool=` gives the whole answer,
+  `GET /api/pool/overview/files?pool=[&disk=]` the names, `POST /api/pool/overview/count?pool=` counts now.
 - **`FR-UI-ALARMS`** An alarm has a level (critical, warning), a beginning and an end. One that ends and
   begins again within 24 hours is one entry with a count. An acknowledged alarm is quiet until its level
   rises or it begins anew after those 24 hours. The alarms are kept across restarts.
@@ -1028,7 +1036,8 @@ is an answer of its own: it is never shown as zero, as good or as empty.
   rests at least ten times as long as the last one took, unless it is requested. It holds one folder at a
   time, so its memory does not grow with the pool, and a silent member ends it without a result.
 - **After a loss** the files that were only on the lost disk can no longer be listed, so they are taken
-  from the last count before it. An unmounted pool shows its last count, with its age.
+  from the last count before it, until one is written anew or its member is taken out of the pool. An
+  unmounted pool shows its last count, with its time.
 - Alarms, change log and last count lie beside the history and follow its rules: written by whoever
   notices the change, a torn end costs that entry only, and a full disk never disturbs the pool.
 
@@ -1131,7 +1140,7 @@ its members. A *frame* holds the readings of one moment.
 
 | Subject | Metrics |
 | --- | --- |
-| pool | read and write rate, operations per second (the sum of its members'), cache hits and misses per second, files waiting to be written, free and total space |
+| pool | read and write rate, operations per second (the sum of its members'), cache hits and misses per second, files waiting to be written, files and bytes with too few copies or none in reach (as last counted), free and total space |
 | member | read and write rate, operations per second (reads, writes, flushes and changes of names), response time, free and total space, reachable (1 or 0), temperature, wear used, spare left, reallocated and pending sectors, media errors |
 
 A value that is not known is left out, never written as 0: the space of an unreachable member or of a

@@ -27,6 +27,8 @@ public sealed class MeasurementSampler {
     Rate(pool, HistoryMetric.CacheHits, now.CacheHits, last?.CacheHits);
     Rate(pool, HistoryMetric.CacheMisses, now.CacheMisses, last?.CacheMisses);
     Value(pool, HistoryMetric.DirtyFiles, now.DirtyFiles);
+    Value(pool, HistoryMetric.ShortFiles, now.ShortFiles);
+    Value(pool, HistoryMetric.ShortBytes, now.ShortBytes);
     Space(pool, now.BytesFree, now.BytesTotal);
 
     double? operations = null;

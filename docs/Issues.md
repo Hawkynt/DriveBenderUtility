@@ -2931,12 +2931,27 @@ was pending; requested, it restored all of them. README says that the pool heals
 Until that is decided (copying at once would also answer a cable that was loose for a moment with hours of
 copying), `dbmount pool health <pool> --fix` or a new mount starts the repair.
 
-### Open: the health check ignores a folder's own duplication level
+### Open: raising the number of copies makes files unwritable until the healer has reached them
 
-It compares every file with the level of the pool. With 2 copies for the pool, 1 for one folder and 3 for another, five
-whole files in the first folder were reported as having too few copies. The other way round, by the code, a file of
-the third folder that has lost one of its three copies is not reported. The engine itself keeps the levels of the
-folders. The copy count of the overview (`FR-UI-PROTECT`) has to use them too.
+Found while looking at the overview. A pool of two connected disks went from 1 to 2 copies while unmounted. Right
+after the mount, overwriting 40 files that still had one copy failed 40 times with an I/O error: "Only 1 of the
+required 2 copies of '…' are reachable — refusing to acknowledge (minCopiesBeforeAck)". 20 s later, after the healer
+had made the second copies, all 40 could be written. On a large pool that takes hours. Not looked into further: whether
+the write should make the missing copy itself, and what a file holds after such a failed overwrite.
+
+### Open: a rising response time is not part of a disk's trend yet
+
+`FR-UI-TREND` also asks for it. It needs the operations per response time class in the history, which come with
+the analysis view (#133). Until then the overview judges sectors, media errors, spare, temperature and wear.
+
+### Resolved: the health check ignored a folder's own duplication level
+
+It compared every file with the level of the pool. With 2 copies for the pool, 1 for one folder and 3 for another, five
+whole files in the first folder were reported as having too few copies, and a file of the third folder that had lost
+one of its three copies was not. The offline restore made copies by the same rule. Both now ask for the level of the
+file's folder, as the engine and the copy count of the overview do
+(`RestorePool_GivenFoldersWithTheirOwnLevel_WhenRestored_ThenEachGetsWhatItAsksFor`).
+Replacing and removing a member still check with the pool's level whether enough copies would remain.
 
 ### Resolved: one drive that stopped answering froze the dashboard for every pool
 

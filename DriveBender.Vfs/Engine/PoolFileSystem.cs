@@ -524,6 +524,27 @@ public sealed class PoolFileSystem : IPoolFileSystem {
   public ShadowNamespace Shadow => this._shadow;
   public MemberLossPolicy MemberLossPolicy => this._memberLossPolicy;
 
+  /// <summary>Every member the pool was mounted with, reachable or not.</summary>
+  public IEnumerable<IVolumeIO> Members => this._members.Select(m => m.Io);
+
+  /// <summary>Whether two copies on one disk count as two (<c>placement.shadowNeverSamePhysical</c> is off).</summary>
+  public bool AllowsSameDisk => this._config.Placement?.ShadowNeverSamePhysical == false;
+
+  /// <summary>New files and replacements not published yet; on the members they have a hidden name.</summary>
+  internal IEnumerable<string> StagedFiles => this._staging.Keys;
+
+  /// <summary>Whether the copies of a file are still being made by its writer.</summary>
+  internal bool IsBeingWritten(string normalized)
+    => this._staging.ContainsKey(normalized) || this._writeSessions.ContainsKey(normalized) || this._writeBuffer.IsDirty(normalized);
+
+  /// <summary>Whether a member's copy of a file is known to be an old version.</summary>
+  internal bool MissedAWrite(string normalized, Guid memberId) => this._missed.Contains(normalized, memberId);
+
+  /// <summary>How many copies the healer has made since the mount.</summary>
+  public long CopiesHealed => Interlocked.Read(ref this._copiesHealed);
+
+  private long _copiesHealed;
+
   /// <summary>Polls member reachability and reacts per the drive-loss policy; the host/scheduler drives this (§10 SAFE-DEGRADE).</summary>
   public bool PollMembers() {
     var changed = this._watcher.Poll();
@@ -5608,6 +5629,7 @@ public sealed class PoolFileSystem : IPoolFileSystem {
       this._activity.Publish(ActivityKind.Duplicate, normalized, size,
         fromMember: from.Volume.DisplayName, toMember: target.DisplayName,
         reason: $"healed to duplication level {duplication}");
+      Interlocked.Increment(ref this._copiesHealed);
       holders.Add(target);
     }
 
