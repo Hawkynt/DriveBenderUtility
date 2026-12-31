@@ -7,9 +7,9 @@ real filesystem driver and a real browser.
 `.trx` results of the Windows and Linux CI jobs. Do not edit it by hand — a hand-kept matrix
 drifts the moment a test is added or starts failing, and then quietly misleads.
 
-Generated from run: [52965407619](https://github.com/Hawkynt/DriveBenderUtility/actions/runs/52965407619).
+Generated from run: [53023015723](https://github.com/Hawkynt/DriveBenderUtility/actions/runs/53023015723).
 
-257 scenarios — 237 passing on at least one target, 0 failing.
+260 scenarios — 239 passing on at least one target, 0 failing.
 
 | Area | Scenario | What it covers | Windows | Linux |
 | --- | --- | --- | :---: | :---: |
@@ -132,6 +132,8 @@ Generated from run: [52965407619](https://github.com/Hawkynt/DriveBenderUtility/
 | MetadataFidelity | `Tree_GivenAWholeTreeIsWritten_ThenItSurvivesRemountAndRebalancingIntact` | A whole tree — empty files, empty folders, block-boundary sizes, deep paths, non-ASCII names — survives a remount and the pool's own rebalancing byte-for-byte and stamp-for-stamp. | pass | pass |
 | MultiDeviceThroughput | `Scatter_GivenAMirrorAcrossTwoDevices_ThenItReadsFasterThanTheSameMirrorOnOne` | Prices a mirror spread across two independent devices against the same mirror stacked on one. | skipped | skipped |
 | MultiDeviceThroughput | `Scatter_GivenATierOnTwoDevices_ThenTheBurstIsSpreadAcrossBoth` | A tier built from two independent devices spreads a write burst across both of them, which is the precondition for combining their throughput at all. | skipped | skipped |
+| Overview | `Overview_GivenADiskIsTakenOut_ThenWhatItForetoldIsWhatHappens` | The overview names the file that is on one disk only and the bytes a repair would copy; that disk is pulled, exactly that file cannot be read, and the repair copies as much. | skipped | skipped |
+| Overview | `Overview_GivenThePoolIsUnmounted_ThenItShowsTheLastCountAndItsTime` | An unmounted pool still shows the result of its last copy count and when that was. | pass | pass |
 | PerformanceMatrix | `Large_RandomReadIops_AcrossTiersAndConcurrency` | Random 4 KiB read IOPS on a large file, from cache and from storage, single- and multi-threaded. | skipped | skipped |
 | PerformanceMatrix | `Large_SequentialThroughput_AcrossTiers` | Sequential throughput for a 1.5 GiB file: written, read back warm from cache, and read cold from storage. | skipped | skipped |
 | PerformanceMatrix | `Scatter_OverlappedIoAcrossStorages` | What overlapping the block loads is worth: one storage held at queue depth 1, the same storage overlapped, and a file whose two copies are read together. | skipped | skipped |
@@ -268,6 +270,7 @@ Generated from run: [52965407619](https://github.com/Hawkynt/DriveBenderUtility/
 | WebUi | `Dashboard_WhenOpenedWithoutAToken_ThenItDoesNotLeakPoolData` | , when Opened Without AToken , then It Does Not Leak Pool Data | pass | pass |
 | WebUi | `Dashboard_WhenOpenedWithTheToken_ThenItRendersThePoolWithoutScriptErrors` | , when Opened With The Token , then It Renders The Pool Without Script Errors | pass | pass |
 | WebUi | `Dashboard_WhenTheLiveStreamConnects_ThenTheIndicatorReportsItAsLive` | , when The Live Stream Connects , then The Indicator Reports It As Live | pass | pass |
+| WebUi | `Overview_WhenOpenedByKeyboard_ThenItSaysWhatIsKnownAndWhatIsNot` | , when Opened By Keyboard , then It Says What Is Known And What Is Not | pass | pass |
 | WebUi | `RecycleBin_WhenOpenedFromThePoolCard_ThenItRendersTheBinWithoutScriptErrors` | , when Opened From The Pool Card , then It Renders The Bin Without Script Errors | pass | pass |
 | WebUi | `Settings_GivenJsonNestedTooDeeply_WhenSaved_ThenTheDialogSaysSoAndStaysOpen` | Given Json Nested Too Deeply , when Saved , then The Dialog Says So And Stays Open | pass | pass |
 

@@ -53,6 +53,13 @@ internal static class PoolOpsCommand {
     return (pool, online, Math.Max(1, config.Duplication ?? 1), config.Placement?.ShadowNeverSamePhysical == false, _Limiter(config, online));
   }
 
+  /// <summary>The duplication level of each folder: folders may ask for more or fewer copies than the pool.</summary>
+  private static Func<string, int> _LevelsOf(IHostEnvironment host, PoolRef pool) {
+    var globalPath = Path.Combine(host.ConfigRoot, "config.json");
+    var config = ConfigResolver.ResolveEffective(host.FileExists(globalPath) ? host.ReadAllText(globalPath) : null, pool.Manifest.Defaults?.GetRawText());
+    return folder => Math.Max(1, ConfigResolver.ResolveForFolder(config, folder).Duplication ?? 1);
+  }
+
   /// <summary>Each online member's role, so the moving service knows which members are idle (fill first) and read-only (never).</summary>
   private static IReadOnlyDictionary<Guid, MemberRole> _RolesOf(IReadOnlyList<(PoolMemberDefinition def, IVolumeIO io)> online)
     => online.ToDictionary(m => m.io.MemberId, m => m.def.Role);
@@ -78,7 +85,7 @@ internal static class PoolOpsCommand {
     }
 
     var service = new HealthService(ios, new SmartctlMonitor(), new IntegrityService(ios, admit: admit),
-      new MediaLifecycle(ios, journal, duplication, allowSamePhysical, admit, _RolesOf(online)), space: space);
+      new MediaLifecycle(ios, journal, duplication, allowSamePhysical, admit, _RolesOf(online), levelOf: _LevelsOf(host, pool)), space: space);
     return fix ? service.CheckAndCorrect() : service.Check(deep);
   }
 
@@ -249,7 +256,7 @@ internal static class PoolOpsCommand {
 
     var ios = online.Select(m => m.io).ToArray();
     var journal = new Journal(new MemberJournalStore(ios));
-    var report = new MediaLifecycle(ios, journal, duplication, allowSamePhysical, admit, _RolesOf(online)).RestorePool();
+    var report = new MediaLifecycle(ios, journal, duplication, allowSamePhysical, admit, _RolesOf(online), levelOf: _LevelsOf(host, pool)).RestorePool();
     if (options.Json) {
       Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new { ok = true, copiesCreated = report.CopiesCreated }));
       return 0;

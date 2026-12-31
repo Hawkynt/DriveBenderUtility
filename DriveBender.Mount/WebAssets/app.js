@@ -1493,7 +1493,244 @@ function render(data) {
   }
   container.querySelectorAll(".card").forEach(c => { if (!seen.has(c.dataset.id)) { flowState.delete(c.dataset.id); c.remove(); } });
   fx.sample(pools);
+  overview.frame(pools);
 }
+
+// ---- administrator's overview (FR-UI-PROTECT, FR-UI-LOSS, FR-UI-TREND, FR-UI-FORECAST) --------
+// One panel per pool that says first whether anything has to be done. It moves over minutes, not
+// seconds, so it is asked for every half minute while it is shown, and at once when a pool changes.
+const overview = (() => {
+  const EVERY_MS = 30000;
+  const box = document.getElementById("overview");
+  let pools = [], seen = "", due = 0, asking = false;
+
+  const VERDICTS = {
+    good:     ["ok",   "✓", "Nothing to do"],
+    unknown:  ["info", "?", "Nothing to do as far as is known"],
+    warning:  ["warn", "!", "Needs attention"],
+    critical: ["bad",  "✕", "Act now"],
+  };
+  const LEVELS = { critical: ["bad", "✕", "Critical"], warning: ["warn", "!", "Warning"], unknown: ["info", "?", "Not known"] };
+  const METRICS = { reallocatedSectors: "reallocated sectors", pendingSectors: "pending sectors", mediaErrors: "media errors", sparePercent: "spare blocks", temperature: "mean temperature" };
+
+  const count = n => Number(n).toLocaleString();
+  const files = n => `${count(n)} ${n === 1 ? "file" : "files"}`;
+  const sum = s => `${files(s.files)}, ${fmtBytes(s.bytes)}`;
+  const day = d => new Date(d).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
+  const moment = d => new Date(d).toLocaleString(undefined, { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" });
+  const mark = (cls, sign) => `<i class="ov-mark ${cls}" aria-hidden="true">${sign}</i>`;
+  const button = (act, text, value) => `<button class="small" data-act="${act}"${value == null ? "" : ` data-value="${esc(value)}"`}>${text}</button>`;
+
+  function duration(s) {
+    if (s < 60) return "less than a minute";
+    const m = Math.ceil(s / 60), h = Math.floor(m / 60), d = Math.floor(h / 24);
+    return d > 0 ? `${d} d ${h % 24} h` : h > 0 ? `${h} h ${m % 60} min` : `${m} min`;
+  }
+
+  function attentionText(a) {
+    const disk = `<b>${esc(a.disk)}</b>`, why = a.detail ? ` — ${esc(a.detail)}` : "";
+    switch (a.what) {
+      case "unreachable": return `${files(a.count)} (${fmtBytes(a.bytes)}) without a copy in reach ${button("files", "Show")}`;
+      case "tooFew": return `${files(a.count)} (${fmtBytes(a.bytes)}) with too few copies ${button("files", "Show")} ${button("repair", "Repair now")}`;
+      case "offline": return `${disk} is not connected. Missing copies are restored when it returns, at the next mount or on request, not by themselves.`;
+      case "failing": return `${disk} is failing${why}. Get the data off it.`;
+      case "degraded": return `${disk} is degraded${why}`;
+      case "getsWorse": return `${disk} gets worse, see below`;
+      case "healthUnknown": return `Whether ${disk} gets worse${why}`;
+      case "neverCounted": return "Whether every file has its copies: they were not counted yet. That happens a minute after the pool is mounted.";
+      case "full": return `Room for ${fmtBytes(a.bytes)} of files is left`;
+      case "nearlyFull": return `Room for ${fmtBytes(a.bytes)} of files is left${a.date ? `, full about ${day(a.date)}` : ""}`;
+      default: return esc(a.what);
+    }
+  }
+
+  function protectionTile(o) {
+    const p = o.protection;
+    if (!p)
+      return `<section class="ov-tile"><h3>Files protected</h3><p class="ov-hero">Not known</p><p>The copies were not counted yet.</p></section>`;
+
+    const parts = [["ok", "✓", "protected", p.whole], ["warn", "!", "too few copies", p.tooFew], ["bad", "✕", "no copy in reach", p.unreachable], ["info", "…", "being written", p.beingWritten]];
+    const settled = p.whole.files + p.tooFew.files + p.unreachable.files;
+    const all = settled + p.beingWritten.files;
+    // never rounded up: "100%" is a promise
+    const share = settled === 0 ? null : Math.floor(p.whole.files / settled * 1000) / 10;
+    return `<section class="ov-tile"><h3>Files protected</h3>
+      <p class="ov-hero">${all === 0 ? "No files" : share == null ? "Being written" : share.toLocaleString() + "%"}</p>
+      ${all === 0 ? "" : `<div class="ov-bar" aria-hidden="true">${parts.filter(x => x[3].files > 0).map(([cls,, what, s]) =>
+        `<span class="${cls}" style="flex-grow:${s.files / all}" title="${what}: ${sum(s)}"></span>`).join("")}</div>`}
+      <ul class="ov-key">${parts.filter(x => x[2] === "protected" || x[3].files > 0).map(([cls, sign, what, s]) => `<li>${mark(cls, sign)}<span>${what}</span><b>${sum(s)}</b></li>`).join("")}</ul>
+      <p class="ov-note">Counted ${moment(p.countedUtc)}${o.mounted ? "" : ", before the pool was unmounted"}</p></section>`;
+  }
+
+  const WHY_NO_DATE = {
+    spaceUnknown: () => "The disks do not say how much room they have.",
+    tooFewDays: f => `A forecast needs ${f.neededDays} days of measurements; there ${f.measuredDays === 1 ? "is" : "are"} ${f.measuredDays}.`,
+    notGrowing: () => "The pool did not grow in the last four weeks.",
+    beyondFiveYears: () => "At the pace of the last four weeks it lasts for more than five years.",
+  };
+
+  function forecastTile(f) {
+    const range = f.earliest && f.latest && day(f.earliest) === day(f.latest) ? ""
+      : `<p>Earliest ${day(f.earliest)}, ${f.latest ? "latest " + day(f.latest) : "latest open: some weeks did not grow"}</p>`;
+    const now = f.full && f.room === 0;
+    return `<section class="ov-tile"><h3>Pool full</h3>
+      <p class="ov-hero">${now ? "Full" : f.full ? day(f.full) : "No date"}</p>
+      ${now ? "<p>A new file no longer gets all its copies.</p>" : f.full ? range : `<p>${WHY_NO_DATE[f.why](f)}</p>`}
+      <ul class="ov-key">
+        <li><span>room for files, ${f.copies === 1 ? "one copy each" : f.copies + " copies each"}</span><b>${fmtBytes(f.room)}</b></li>
+        ${f.full && !now ? `<li><span>growth per day</span><b>${fmtBytes(f.growthPerDay)}</b></li><li><span>measured</span><b>${f.measuredDays} of 28 days</b></li>` : ""}
+      </ul>
+      ${f.approximate ? '<p class="ov-note">Approximate: some folders have another number of copies.</p>' : ""}</section>`;
+  }
+
+  function trendCell(t) {
+    const value = (m, v) => m === "temperature" ? `${v.toFixed(0)} °C` : m === "sparePercent" ? `${v}%` : count(v);
+    const worn = t.wornOut ? `<div>worn out about ${day(t.wornOut)}</div>` : "";
+    if (t.state === "worse")
+      return `${mark("warn", "!")}gets worse${t.reasons.map(r => `<div>${METRICS[r.metric] || esc(r.metric)}: ${value(r.metric, r.from)} → ${value(r.metric, r.to)}</div>`).join("")}${worn}`;
+
+    return t.state === "steady" ? `${mark("ok", "✓")}steady${worn}` : `${mark("info", "?")}not known${t.detail ? `<div>${esc(t.detail)}</div>` : ""}${worn}`;
+  }
+
+  function repairCell(l) {
+    if (l.toCopy.files === 0) return "nothing to copy";
+    const what = `${fmtBytes(l.toCopy.bytes)} in ${count(l.toCopy.files)} ${l.toCopy.files === 1 ? "copy" : "copies"}`;
+    if (l.noOtherDisk) return `${mark("warn", "!")}${what}<div>no other disk to put them on</div>`;
+    if (l.withoutRoom > 0) return `${mark("warn", "!")}${what}<div>${fmtBytes(l.withoutRoom)} of it without room</div>`;
+    return `${what}, fits<div>${l.secondsAtLeast == null ? "time not known: no speed measured" : "takes at least " + duration(l.secondsAtLeast)}</div>`;
+  }
+
+  function diskRow(d) {
+    const name = d.members.map(m => esc(m.name)).join(", ");
+    const l = d.loss;
+    const cells = l
+      ? `<td data-label="Files lost">${l.lost.files === 0 ? "none" : `${mark("bad", "✕")}${sum(l.lost)} ${button("lost", "Show", d.id)}`}</td>
+         <td data-label="Left on one disk">${l.leftOnOneDisk.files === 0 ? "none" : sum(l.leftOnOneDisk)}</td>
+         <td data-label="Repair">${repairCell(l)}</td>`
+      : `<td colspan="3" data-label="If it fails">${d.members.some(m => m.online) ? "not known until the copies are counted" : "not connected"}</td>`;
+    return `<tr><th scope="row">${name}</th><td data-label="Trend">${trendCell(d.trend)}</td>${cells}</tr>`;
+  }
+
+  function html(pool, o) {
+    const [cls, sign, says] = VERDICTS[o.verdict];
+    return `<header><h2>${esc(pool.name)}</h2><span class="ov-verdict">${mark(cls, sign)}${says}</span>
+        ${o.mounted ? button("count", "Count copies now") : '<span class="badge info">not mounted</span>'}</header>
+      ${o.attention.length ? `<ul class="ov-todo">${o.attention.map(a => {
+        const [c, s, level] = LEVELS[a.level];
+        return `<li>${mark(c, s)}<span class="ov-level">${level}</span><span>${attentionText(a)}</span></li>`;
+      }).join("")}</ul>` : ""}
+      <div class="ov-tiles">${protectionTile(o)}${forecastTile(o.forecast)}</div>
+      <h3>If this disk fails</h3>
+      <table class="ov-disks"><thead><tr><th scope="col">Disk</th><th scope="col">Trend</th><th scope="col">Files lost</th><th scope="col">Left on one disk</th><th scope="col">Repair</th></tr></thead>
+        <tbody>${o.disks.map(diskRow).join("")}</tbody></table>`;
+  }
+
+  // a panel is replaced only when it says something else, and the button in use keeps the focus
+  function paint(panel, content) {
+    if (panel._html === content)
+      return;
+
+    const held = panel.contains(document.activeElement) ? document.activeElement.dataset : null;
+    const [act, value] = held ? [held.act, held.value] : [];
+    panel.innerHTML = panel._html = content;
+    if (act)
+      [...panel.querySelectorAll("button")].find(b => b.dataset.act === act && b.dataset.value === value)?.focus();
+  }
+
+  async function ask(pool) {
+    let panel = [...box.children].find(p => p.dataset.id === pool.id);
+    if (!panel) {
+      panel = el("article", "ov");
+      panel.dataset.id = pool.id;
+      panel.onclick = e => { const b = e.target.closest("button[data-act]"); if (b) press(pool, b); };
+      paint(panel, `<header><h2>${esc(pool.name)}</h2><span class="ov-verdict">Reading…</span></header>`);
+      box.appendChild(panel);
+    }
+
+    let answer;
+    try { answer = await (await fetch("/api/pool/overview?pool=" + pool.id, auth)).json(); }
+    catch { answer = { ok: false, error: "the manager service does not answer" }; }
+
+    // an old answer stays, marked as such, rather than giving way to nothing
+    let failed = panel.querySelector(":scope > .ov-failed");
+    if (answer.ok) {
+      failed?.remove();
+      paint(panel, html(pool, answer.result));
+      return;
+    }
+
+    if (!failed) panel.append(failed = el("p", "ov-failed"));
+    failed.textContent = `Not up to date: ${answer.error || "no answer"}`;
+  }
+
+  async function refresh() {
+    if (asking || box.hidden || document.hidden)
+      return;
+
+    asking = true;
+    due = Date.now() + EVERY_MS;
+    try {
+      for (const panel of [...box.children]) if (!pools.some(p => p.id === panel.dataset.id)) panel.remove();
+      await Promise.all(pools.map(ask));
+    } finally { asking = false; }
+  }
+
+  async function press(pool, b) {
+    const { act, value } = b.dataset;
+    if (act === "files" || act === "lost") {
+      await namesDialog(pool, act === "lost" ? value : null, b.closest("tr")?.querySelector("th").textContent);
+      return;
+    }
+
+    b.disabled = true;
+    const done = act === "count"
+      ? await awaitJob(await post("/api/pool/overview/count?pool=" + pool.id))
+      : await runJobWithProgress("Repairing", `Restoring missing copies in ${esc(pool.name)}…`, await post("/api/restore?pool=" + pool.id));
+    if (done.ok && act === "repair" && pools.find(p => p.id === pool.id)?.mounted)
+      await awaitJob(await post("/api/pool/overview/count?pool=" + pool.id));
+    b.disabled = false;
+    if (!done.ok) alert("Failed: " + (done.error || ""));
+    await refresh();
+  }
+
+  async function namesDialog(pool, disk, diskName) {
+    const body = el("div");
+    infoModal(disk == null ? `Files with too few copies — ${pool.name}` : `Files only on ${diskName} — ${pool.name}`, body, true);
+    let j;
+    try { j = await (await fetch(`/api/pool/overview/files?pool=${pool.id}${disk == null ? "" : "&disk=" + encodeURIComponent(disk)}`, auth)).json(); }
+    catch { j = { ok: false, error: "the manager service does not answer" }; }
+    if (!j.ok) { body.innerHTML = `<p class="hint">${esc(j.error)}</p>`; return; }
+    const r = j.result;
+    body.innerHTML = `<p class="hint">As counted ${moment(r.countedUtc)}</p>
+      <div class="ov-names" tabindex="0" role="region" aria-label="Files"><table><thead><tr><th scope="col">File</th><th scope="col">Size</th><th scope="col">Copies in reach</th></tr></thead><tbody>${
+        r.files.map(f => `<tr><td>${esc(f.path)}</td><td>${fmtBytes(f.bytes)}</td><td>${f.copies} of ${f.asked}</td></tr>`).join("")}</tbody></table></div>
+      ${r.others > 0 ? `<p class="hint">and ${files(r.others)} more, not listed by name</p>` : ""}`;
+  }
+
+  function show() {
+    const on = location.hash === "#overview";
+    box.hidden = !on;
+    document.getElementById("pools").hidden = on;
+    for (const [id, here] of [["nav-overview", on], ["nav-pools", !on]])
+      if (here) document.getElementById(id).setAttribute("aria-current", "page"); else document.getElementById(id).removeAttribute("aria-current");
+    refresh();
+  }
+
+  addEventListener("hashchange", show);
+  document.addEventListener("visibilitychange", () => { if (Date.now() >= due) refresh(); });
+  setInterval(() => { if (Date.now() >= due) refresh(); }, 1000);
+  return {
+    show,
+    frame(now) {
+      pools = now;
+      const key = JSON.stringify(now.map(p => [p.id, p.name, !!p.mounted, (p.members || []).map(m => [m.id, m.online, m.state])]));
+      if (key === seen) return;
+      seen = key;
+      due = 0;
+      refresh();
+    },
+  };
+})();
 
 // ---- modals: a stack so a folder picker / credential dialog can open on top of the -----------
 // create dialog without destroying it. closeModal pops just the topmost overlay.
@@ -1710,6 +1947,8 @@ function connect() {
     if (connected && quiet >= STALE_SECONDS) show("dot stale", `no update for ${quiet} s`);
   }, 1000);
 }
+
+overview.show();
 
 // initial paint, then live stream
 fetch("/api/pools", auth).then(r => r.json()).then(render).catch(() => {});

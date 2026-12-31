@@ -916,6 +916,9 @@ animated flow lines**, per-member health tiles, and health/fix/restore actions,
 fed at 1 Hz over Server-Sent Events. What a mounted pool measures is also kept
 below the config root (every 5 s for 3 days, per minute for 30 days, per hour for
 5 years, at most 352 MiB per pool) and answered by `GET /api/pool/history`.
+Its **Overview** says per pool whether anything has to be done: how many files have
+all their copies and which do not, what would be lost if a disk failed and whether
+the rest has room to repair it, which disk gets worse, and when the pool is full.
 `DriveBender.App` is the cross-platform desktop shell that hosts that same page
 in a native WebView.
 

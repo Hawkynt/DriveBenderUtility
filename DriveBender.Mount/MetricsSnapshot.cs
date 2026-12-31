@@ -1,6 +1,7 @@
 using System.Text.Json;
 using DivisonM.Vfs;
 using DivisonM.Vfs.Engine;
+using DivisonM.Vfs.Overview;
 
 namespace DivisonM.Mount;
 
@@ -67,6 +68,10 @@ public sealed record MetricsSnapshot {
   public long CacheWriteUsedBytes { get; init; }
   public long CacheWriteMaxBytes { get; init; }
 
+  // files with too few copies, those out of reach included, as last counted; null until there was a count
+  public long? ShortFiles { get; init; }
+  public long? ShortBytes { get; init; }
+
   public required string StampUtc { get; init; }
   public IReadOnlyList<ActivityRow> RecentActivity { get; init; } = [];
   public IReadOnlyList<MemberLatencyRow> MemberLatencies { get; init; } = [];
@@ -82,7 +87,8 @@ public sealed class MetricsPublisher(IHostEnvironment host) {
   private string _Path(Guid poolId) => Path.Combine(this._Directory, $"{poolId:D}.metrics.json");
 
   public MetricsSnapshot Publish(PoolFileSystem fs, MountEntry entry, IReadOnlyList<IVolumeIO>? members = null,
-    IReadOnlyDictionary<Guid, SmartStatus>? health = null) {
+    IReadOnlyDictionary<Guid, SmartStatus>? health = null, CopyCount? copies = null) {
+    var isShort = copies?.Protection() is { } protection ? protection.TooFew + protection.Unreachable : (FileSum?)null;
     var metrics = fs.GetMetrics();
     var stats = fs.StatFs();
     var snapshot = new MetricsSnapshot {
@@ -103,6 +109,8 @@ public sealed class MetricsPublisher(IHostEnvironment host) {
       CacheReadMaxBytes = fs.Cache.ReadCacheMax,
       CacheWriteUsedBytes = fs.Cache.WriteBytesReserved,
       CacheWriteMaxBytes = fs.Cache.WriteBufferMax,
+      ShortFiles = isShort?.Files,
+      ShortBytes = isShort?.Bytes,
       StampUtc = DateTime.UtcNow.ToString("O"),
       RecentActivity = [.. fs.Activity.History.Take(40).Select(e => new ActivityRow(
         e.Kind.ToString(), e.Path, e.Bytes, e.FromMember, e.ToMember, e.Reason, e.TimestampUtc.ToString("O")))],

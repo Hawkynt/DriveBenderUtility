@@ -109,6 +109,29 @@ public class WebUiEndToEndTests {
   }
 
   [Test]
+  [Category("HappyPath")]
+  public async Task Overview_WhenOpenedByKeyboard_ThenItSaysWhatIsKnownAndWhatIsNot() {
+    var (page, errors) = await this._OpenDashboardAsync();
+    await page.Locator("#pools .card", new() { HasTextString = this._poolName }).First.WaitForAsync(new() { Timeout = 30_000 });
+
+    await page.Locator("#nav-overview").FocusAsync();
+    await page.Keyboard.PressAsync("Enter");
+
+    var panel = page.Locator("#overview .ov", new() { HasTextString = this._poolName });
+    await Assertions.Expect(panel.Locator("h3", new() { HasTextString = "If this disk fails" })).ToBeVisibleAsync(new() { Timeout = 30_000 });
+    await Assertions.Expect(page.Locator("#pools")).ToBeHiddenAsync();
+    await Assertions.Expect(page.Locator("#nav-overview")).ToHaveAttributeAsync("aria-current", "page");
+    await Assertions.Expect(panel).ToContainTextAsync("not counted yet"); // never mounted: not known, which is neither 0 nor 100%
+    await Assertions.Expect(panel).ToContainTextAsync("A forecast needs 14 days of measurements");
+    await Assertions.Expect(panel.Locator(".ov-disks tbody tr")).ToHaveCountAsync(1); // both members are on one disk
+
+    await page.Locator("#nav-pools").ClickAsync();
+    await Assertions.Expect(page.Locator("#pools")).ToBeVisibleAsync();
+    errors.Should().BeEmpty();
+    await page.CloseAsync();
+  }
+
+  [Test]
   [Category("Exception")]
   public async Task Settings_GivenJsonNestedTooDeeply_WhenSaved_ThenTheDialogSaysSoAndStaysOpen() {
     // The browser parses deeper nesting than it can write back, so the save died in the script: no

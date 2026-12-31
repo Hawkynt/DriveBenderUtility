@@ -5,6 +5,7 @@ using System.Text.Json;
 using DivisonM.Backends;
 using DivisonM.Vfs;
 using DivisonM.Vfs.History;
+using DivisonM.Vfs.Overview;
 
 namespace DivisonM.Mount;
 
@@ -204,6 +205,16 @@ internal sealed class ServeCommand(
           break;
         case "/api/pool/history" when request.HttpMethod == "GET":
           this._WriteRawJson(context, JsonSerializer.Serialize(this._History(request), _Json)); // reading changes nothing: no new drive walk
+          break;
+        case "/api/pool/overview" when request.HttpMethod == "GET":
+          this._WriteRawJson(context, JsonSerializer.Serialize(this._Overview(request), _Json));
+          break;
+        case "/api/pool/overview/files" when request.HttpMethod == "GET":
+          this._WriteRawJson(context, JsonSerializer.Serialize(_Guard(() =>
+            PoolOverview.Files(CopyCountStore.TryLoad(host, this._Discover(this._RequirePool(request)).PoolId), request.QueryString["disk"])), _Json));
+          break;
+        case "/api/pool/overview/count" when request.HttpMethod == "POST":
+          this._WriteRawJson(context, JsonSerializer.Serialize(this._CountCopies(request), _Json));
           break;
         case "/api/pool/config" when request.HttpMethod == "GET":
           this._WriteJson(context, this._GetConfig(request));
@@ -1076,6 +1087,56 @@ internal sealed class ServeCommand(
         points = s.Points.Select(p => new double[] { p.Time, p.Mean, p.Lowest, p.Highest }).ToArray(),
       }).ToArray(),
     };
+  });
+
+  /// <summary>How long what the history says is kept: it moves over days, and reading a full one takes a moment.</summary>
+  private static readonly TimeSpan _PAST_FRESH = TimeSpan.FromMinutes(5);
+
+  private readonly System.Collections.Concurrent.ConcurrentDictionary<Guid, (long Read, MeasuredPast Past)> _pasts = new();
+
+  /// <summary>
+  /// Whether anything has to be done about a pool (FR-UI-PROTECT and the requirements after it). Answered from
+  /// what was measured: the last copy count, the history, the pool's statistics or the last look at the drives.
+  /// </summary>
+  private object _Overview(HttpListenerRequest request) => _Guard(() => {
+    var pool = this._Discover(this._RequirePool(request));
+    if (!this._discovery.TryRead(out var discovered))
+      throw new ManifestException("still looking at this machine's drives");
+
+    var health = discovered.FirstOrDefault(d => d.Pool.PoolId == pool.PoolId);
+    var mounted = mountRegistry.Find(pool.PoolId.ToString()) != null;
+    var snapshot = mounted ? this._metrics.TryRead(pool.PoolId) : null;
+    MemberNow[] members = [.. pool.Manifest.Members.Select(m => {
+      var seen = health?.Health.Members.FirstOrDefault(s => s.MemberId == m.MemberId);
+      var smart = snapshot?.MemberHealth.FirstOrDefault(h => h.MemberId == m.MemberId);
+      var (online, free, total) = snapshot?.MemberSpace.FirstOrDefault(s => s.MemberId == m.MemberId) is { } live ? (live.Online && seen is not { Answers: false }, live.BytesFree, live.BytesTotal)
+        : snapshot == null && seen is { Online: true } && health!.MemberSpace.TryGetValue(m.MemberId, out var walked) ? (true, walked.free, walked.total)
+        : (false, 0, 0); // a mounted pool goes on without a member it did not find when it was mounted
+      return new MemberNow(m.MemberId, seen is { Online: true } ? seen.PhysicalVolumeId : null, online, free, total, smart?.Health.ToLowerInvariant() ?? "unknown", smart?.Detail);
+    })];
+
+    var globalPath = Path.Combine(host.ConfigRoot, "config.json");
+    var config = ConfigResolver.ResolveEffective(host.FileExists(globalPath) ? host.ReadAllText(globalPath) : null, pool.Manifest.Defaults?.GetRawText());
+    return PoolOverview.Build(pool.Manifest, config, members, CopyCountStore.TryLoad(host, pool.PoolId), this._PastOf(pool.PoolId), mounted, DateTimeOffset.UtcNow);
+  });
+
+  private MeasuredPast _PastOf(Guid poolId) {
+    if (this._pasts.TryGetValue(poolId, out var known) && System.Diagnostics.Stopwatch.GetElapsedTime(known.Read) < _PAST_FRESH)
+      return known.Past;
+
+    var past = MeasuredPast.Read(PoolHistory.DirectoryOf(host.ConfigRoot, poolId), DateTimeOffset.UtcNow);
+    this._pasts[poolId] = (System.Diagnostics.Stopwatch.GetTimestamp(), past);
+    return past;
+  }
+
+  private object _CountCopies(HttpListenerRequest request) => _Guard(() => {
+    var pool = this._Discover(this._RequirePool(request));
+    if (mountRegistry.Find(pool.PoolId.ToString()) == null)
+      throw new ManifestException("mount the pool first: its own process counts the copies");
+
+    var job = this._jobs.Start("count-copies", pool.PoolId.ToString(),
+      (cancellation, progress) => this._PoolOp(pool.PoolId.ToString(), "count-copies", [], cancellation, progress), cancellable: true);
+    return new { jobId = job.Id, kind = job.Kind, state = "running", job.Cancellable };
   });
 
   private sealed record MountTargetBody(string? Target);
