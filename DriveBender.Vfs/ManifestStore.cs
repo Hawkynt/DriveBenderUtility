@@ -33,43 +33,52 @@ public sealed class ManifestStore(IHostEnvironment host) {
         ? resolved
         : member.Path;
 
-      if (!host.DirectoryExists(path))
-        continue;
-
-      // never stamp our identity onto a folder another pool already claims: a reassigned drive
-      // letter or re-pointed UNC could aim member.Path at a DIFFERENT pool's member, and
-      // overwriting its marker would silently absorb (and later let us purge) foreign data.
-      var existingMarker = this.TryLoadMarker(path);
-      if (existingMarker != null && existingMarker.PoolId != persisted.PoolId) {
-        DriveBender.Logger($"[Warning]Refusing to mirror pool '{persisted.Name}' onto '{path}' — it already belongs to another pool ({existingMarker.PoolId})");
-        continue;
-      }
-
-      // never clobber a NEWER mirror with an older manifest (a caller that loaded a stale registry):
-      // highest-version-wins is the redundancy invariant — mount reconciles first, this is the net
-      // (SAFE-MANIFEST). A same-pool mirror at a higher version means we started from stale data.
-      var existingMirror = this.TryLoadMemberMirror(path);
-      if (existingMirror != null && existingMirror.PoolId == persisted.PoolId && existingMirror.Version >= persisted.Version) {
-        DriveBender.Logger($"[Warning]Not overwriting the manifest mirror on '{path}' — it is at version {existingMirror.Version}, newer than this save ({persisted.Version}); reconcile first");
-        continue;
-      }
-
       try {
-        host.CreateDirectory(_UtilityDir(path));
-        host.WriteAllTextAtomic(MirrorPathFor(path), json);
-        host.WriteAllTextAtomic(MarkerPathFor(path), ManifestSerializer.WriteMarker(new() {
-          PoolId = persisted.PoolId,
-          MemberId = member.MemberId,
-          Name = member.Label ?? persisted.Name,
-        }));
-      } catch (IOException e) {
-        DriveBender.Logger($"[Warning]Could not mirror manifest to member '{path}': {e.Message}");
-      } catch (UnauthorizedAccessException e) {
+        this._Mirror(persisted, member, path, json);
+      } catch (DriveSilentException e) {
+        // its marker may name another pool, so nothing is written there; a mount reconciles the copy (SAFE-MANIFEST)
         DriveBender.Logger($"[Warning]Could not mirror manifest to member '{path}': {e.Message}");
       }
     }
 
     return persisted;
+  }
+
+  private void _Mirror(PoolManifest persisted, PoolMemberDefinition member, string path, string json) {
+    if (!host.DirectoryExists(path))
+      return;
+
+    // never stamp our identity onto a folder another pool already claims: a reassigned drive
+    // letter or re-pointed UNC could aim member.Path at a DIFFERENT pool's member, and
+    // overwriting its marker would silently absorb (and later let us purge) foreign data.
+    var existingMarker = this.TryLoadMarker(path);
+    if (existingMarker != null && existingMarker.PoolId != persisted.PoolId) {
+      DriveBender.Logger($"[Warning]Refusing to mirror pool '{persisted.Name}' onto '{path}' — it already belongs to another pool ({existingMarker.PoolId})");
+      return;
+    }
+
+    // never clobber a NEWER mirror with an older manifest (a caller that loaded a stale registry):
+    // highest-version-wins is the redundancy invariant — mount reconciles first, this is the net
+    // (SAFE-MANIFEST). A same-pool mirror at a higher version means we started from stale data.
+    var existingMirror = this.TryLoadMemberMirror(path);
+    if (existingMirror != null && existingMirror.PoolId == persisted.PoolId && existingMirror.Version >= persisted.Version) {
+      DriveBender.Logger($"[Warning]Not overwriting the manifest mirror on '{path}' — it is at version {existingMirror.Version}, newer than this save ({persisted.Version}); reconcile first");
+      return;
+    }
+
+    try {
+      host.CreateDirectory(_UtilityDir(path));
+      host.WriteAllTextAtomic(MirrorPathFor(path), json);
+      host.WriteAllTextAtomic(MarkerPathFor(path), ManifestSerializer.WriteMarker(new() {
+        PoolId = persisted.PoolId,
+        MemberId = member.MemberId,
+        Name = member.Label ?? persisted.Name,
+      }));
+    } catch (IOException e) {
+      DriveBender.Logger($"[Warning]Could not mirror manifest to member '{path}': {e.Message}");
+    } catch (UnauthorizedAccessException e) {
+      DriveBender.Logger($"[Warning]Could not mirror manifest to member '{path}': {e.Message}");
+    }
   }
 
   public IEnumerable<PoolManifest> LoadRegistry() {

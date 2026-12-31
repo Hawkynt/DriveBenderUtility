@@ -2878,6 +2878,36 @@ test that failed before its fix (`BlockAndJournalReviewTests`, `BlockIntegrityTe
   but the pool picks the readiest copy, and the intact one sometimes served everything. The test now
   makes the intact copy refuse its first read.
 
+### Closed: a file in use when its disk came back kept the old copy, or mixed two versions
+
+CI caught `Eject_GivenAMemberReturnsWhileIoIsInFlight_…` with a copy that differed from what had been
+written: it held, byte for byte, the version from before the disk was pulled. Two defects, both older
+than the change they showed up on, and neither visible in the pool's state.
+
+- **The stale copy stayed for good.** The scan a return triggers skips a file that is being written,
+  and nothing looked at it again: the healer counts copies, and the stale one counted. Reads could be
+  served from it (`Overwrite_GivenTheMemberReturnsWhileTheFileIsBeingWritten_…`).
+- **An acknowledged write could be lost.** A file held open across the return took its next write on
+  the returned copy too, which lacked the writes made in between. That copy was then a version that
+  never existed, with the newest timestamp, so "newest wins" could put it over the good one
+  (`Write_GivenAnOpenFileAcrossTheMembersReturn_…`; through the mount, on the old binary, 6 runs of 6:
+  `Eject_GivenAFileStaysOpenAcrossTheReturn_…`).
+
+The engine now remembers which member missed a write to which file (`MissedWrites`). Such a copy is
+left out of reads, writes and the copy count until it is set aside under `conflicts/` and replaced from
+a current one, which happens on the return or, for a file in use, once it is closed. A member that goes
+and comes back between two polls is noticed by the writes that missed it. A rename over an existing
+file while a member is away is covered too: the replaced file no longer wins there for being newer.
+
+A stale copy that resists is covered as well. One that cannot be set aside moves along with a rename and
+goes with a delete, where it used to reappear under the old name
+(`Namespace_GivenAStaleCopyThatCannotBeSetAside_…`). A replacement that breaks off on a store without an
+atomic rename is removed, or stays known as stale; it used to count as a copy, and being the newest it
+overwrote the good one (`Return_GivenReplacingTheStaleCopyBreaksOffHalfWay_…`).
+
+Open: the record is in memory. A copy that missed writes in an EARLIER mount is recognised by its age
+alone, by the scan on mount or on return; a file open for writing at that very moment is skipped by it.
+
 ### Changed: every file gets a block index, and the repair strength is a slider
 
 Files under 64 KiB had whole-file checksums only: rot was detected and repaired from another copy,
@@ -2892,3 +2922,34 @@ The dashboard's Settings has sliders for `integrity.parity` and `integrity.block
 saying what the position costs and buys, and both now follow a live reload: indexes built from then
 on use the new strength, and existing ones keep the parity they record.
 
+### Resolved: one drive that stopped answering froze the dashboard for every pool
+
+Reproduced with a pool that has a member on a mount whose process is stopped (`SIGSTOP`): the frames
+stood still for as long as it hung, and saving a setting of that pool never returned. The sampler that
+builds the frames walked the drives itself, and a save read and wrote every member directly.
+
+- **The manager gives up on a silent drive** after 3 s (10 s for a remote) and does not ask it again
+  until that call is back (`PatientHostEnvironment`, `PatientRemoteResolver`). Creating, extending,
+  recovering and deleting a pool still wait: cutting them off would leave them half done.
+- **The drive walk runs beside the sampler**, which takes its latest result. Settings, roles and limits
+  come from the registry, so a saved value is in the next frame and finding a pool needs no drive.
+- **Drives are asked for readiness all at once.** Each hung mount used to cost 3 s on each walk, and its
+  type was asked for outside that limit.
+- **One slow remote held up every other**: they were opened under one lock. Each has its own now.
+- **Statistics are published by a loop of their own.** They came from the background pump, which stands
+  still while a reload flushes or a drain copies a large file.
+- **The page says what stands still**: "not answering, last seen 12 s ago" with the last known space,
+  "statistics from 12 s ago", and "no update for 7 s" on a connection that is open but silent.
+- **A member row kept a stale fill level** until some text near it changed, and was then rebuilt together
+  with every button, losing the focus or a click under way. Rows and buttons now stay and are updated.
+- **On Windows a save could fail on a reader**: `ReplaceFile` needs every reader to share deletion (from
+  its documentation, not seen failing).
+
+`HangingDriveEndToEndTests` fails on the old binary and passes now; `HangingDriveTests` covers the parts.
+
+**The reported disconnect while saving was not reproduced** on Linux: eight saves on an idle mounted pool,
+four under writes, and 90 s of the UI fuzzer dropped no stream. The Dokan cause above stays the only one
+found.
+
+**Not covered.** Mounting a pool still waits for its members, so a mount started while one hangs does not
+come up until it answers.

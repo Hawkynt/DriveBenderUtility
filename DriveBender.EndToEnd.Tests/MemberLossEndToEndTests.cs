@@ -209,6 +209,40 @@ public class MemberLossEndToEndTests {
   }
 
   [Test]
+  [Category("EdgeCase")]
+  public void Eject_GivenAFileStaysOpenAcrossTheReturn_ThenEveryAcknowledgedWriteIsOnEveryCopy() {
+    // The database, the disk image, the log: open for hours, written in place. One block is written
+    // while the disk is away and one after it is back, so the returned copy gets the chance to take
+    // the second without ever having had the first, and to look like the newest version for it.
+    using var pool = _DuplicatedPool();
+    const int half = 64 * 1024;
+    File.WriteAllBytes(pool.PathTo("open.db"), _Payload(2 * half, 6));
+    MountedPool.WaitUntil(() => pool.PhysicalCopies("open.db").Count >= 2).Should().BeTrue("the file must exist twice first");
+
+    var first = _Payload(half, 61);
+    var second = _Payload(half, 62);
+    using (var stream = new FileStream(pool.PathTo("open.db"), FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite, 1)) {
+      pool.Eject(1);
+      stream.Write(first);
+      stream.Flush(true);
+
+      pool.Restore(1);
+      Thread.Sleep(3000); // longer than the reachability cache and the poll behind it
+      stream.Write(second);
+      stream.Flush(true);
+    }
+
+    byte[] expected = [.. first, .. second];
+    File.ReadAllBytes(pool.PathTo("open.db")).Should().Equal(expected, $"both writes were acknowledged.{Environment.NewLine}{pool.MountLog}");
+    MountedPool.WaitUntil(() => pool.PhysicalCopies("open.db") is { Count: >= 2 } copies
+                                && copies.All(c => c.content.AsSpan().SequenceEqual(expected)), TimeSpan.FromMinutes(1));
+    var copies = pool.PhysicalCopies("open.db");
+    copies.Should().HaveCountGreaterThanOrEqualTo(2, "the returned member is healed");
+    foreach (var (where, bytes) in copies)
+      bytes.Should().Equal(expected, $"copy {where} must hold both writes{Environment.NewLine}{pool.MountLog}");
+  }
+
+  [Test]
   [Category("HappyPath")]
   public void Capacity_GivenTheMountedPool_ThenTheReportedSizeTracksTheStorageBehindIt() {
     // FR-STAT through the OS: a pool that reports nothing (or a constant) breaks every copy dialog,

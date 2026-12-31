@@ -216,43 +216,30 @@ public sealed class RealHostEnvironment : IHostEnvironment {
   /// <summary>The environment variable that overrides <see cref="ConfigRoot"/>.</summary>
   public const string ConfigRootVariable = "DBMOUNT_CONFIG_ROOT";
 
-  public IEnumerable<string> EnumerateVolumeRoots() {
-    foreach (var drive in DriveInfo.GetDrives()) {
-      if (drive.DriveType is not (DriveType.Fixed or DriveType.Removable or DriveType.Network))
-        continue;
-
-      if (_IsReadyWithin(drive, _READY_PROBE_TIMEOUT))
-        yield return drive.RootDirectory.FullName;
-    }
-  }
+  /// <summary>
+  /// Drive type and readiness are both a statfs of the mount, which a hung network or FUSE mount anywhere
+  /// on the host (a stalled gvfs session is enough) blocks indefinitely — and with it every mount, since
+  /// discovery walks every drive before the pool comes up.
+  /// </summary>
+  private readonly DriveRoll _roll = new(static name => new DriveInfo(name) is {
+    DriveType: DriveType.Fixed or DriveType.Removable or DriveType.Network, IsReady: true,
+  }, _READY_PROBE_TIMEOUT);
 
   private static readonly TimeSpan _READY_PROBE_TIMEOUT = TimeSpan.FromSeconds(3);
 
-  /// <summary>
-  /// Whether a drive answers, without waiting on one that never will. Readiness is a statfs of the
-  /// mount, and a hung network or FUSE mount anywhere on the host (a stalled gvfs session is enough)
-  /// blocks that call indefinitely — and with it every mount, since discovery walks every drive before
-  /// the pool comes up. The probe that does not return in time is abandoned, and that drive skipped.
-  /// </summary>
-  private static bool _IsReadyWithin(DriveInfo drive, TimeSpan timeout) {
-    var probe = Task.Run(() => {
-      try {
-        return drive.IsReady;
-      } catch (Exception e) when (e is IOException or UnauthorizedAccessException) {
-        return false;
-      }
-    });
-
-    if (probe.Wait(timeout))
-      return probe.Result;
-
-    DriveBender.Logger($"[Warning]Skipping '{drive.Name}': it did not answer within {timeout.TotalSeconds:0}s (a hung network or FUSE mount)");
-    return false;
-  }
+  public IEnumerable<string> EnumerateVolumeRoots()
+    => this._roll.Call(DriveInfo.GetDrives().Select(static d => d.Name).Distinct(StringComparer.Ordinal))
+      .Select(static name => new DriveInfo(name).RootDirectory.FullName);
 
   public bool FileExists(string path) => File.Exists(path);
   public bool DirectoryExists(string path) => Directory.Exists(path);
-  public string ReadAllText(string path) => File.ReadAllText(path);
+
+  /// <summary>Shares deletion: on Windows a file somebody reads without it cannot be replaced, and a save would fail on a reader.</summary>
+  public string ReadAllText(string path) {
+    using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+    using var reader = new StreamReader(stream);
+    return reader.ReadToEnd();
+  }
 
   public void WriteAllTextAtomic(string path, string content) {
     var directory = Path.GetDirectoryName(path);

@@ -119,7 +119,7 @@ public class WebUiEndToEndTests {
     css.EnsureSuccessStatusCode();
     var text = css.Content.ReadAsStringAsync().GetAwaiter().GetResult();
 
-    foreach (var state in new[] { "healthy", "aging", "warning", "failing", "detached", "replacing", "unknown" })
+    foreach (var state in new[] { "healthy", "aging", "warning", "failing", "silent", "detached", "replacing", "unknown" })
       text.Should().Contain($".st-{state}",
         $"the daemon can report '{state}', so the shipped stylesheet has to know how to paint it");
   }
@@ -173,7 +173,7 @@ public class WebUiEndToEndTests {
 
     states.Should().NotBeEmpty("the fixture pool has members, so there was something to check");
     foreach (var state in states)
-      state.Should().BeOneOf("healthy", "aging", "warning", "failing", "detached", "replacing", "unknown");
+      state.Should().BeOneOf("healthy", "aging", "warning", "failing", "silent", "detached", "replacing", "unknown");
   }
 
   [Test]

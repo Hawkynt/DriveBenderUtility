@@ -75,7 +75,7 @@ internal static class Program {
         UninstallServiceOptions o => ServiceInstaller.UninstallWindowsService(o.Manifest),
         InstallSystemdOptions o => ServiceInstaller.InstallSystemd(o.Manifest, host),
         RegisterShellOptions => ServiceInstaller.RegisterShellAssociation(),
-        ServeOptions o => new ServeCommand(host, store, provider, lifecycle, remoteResolver, credentialStore, mountRegistry).Run(o),
+        ServeOptions o => _Serve(host, lifecycle, remoteResolver, credentialStore, mountRegistry, o),
         MountOptions o => MountCommand.Run(host, store, provider, remoteResolver, mountRegistry, o),
         UnmountOptions o => _Unmount(mountRegistry, o),
         StatusOptions o => _Status(mountRegistry, o),
@@ -84,6 +84,25 @@ internal static class Program {
       }),
       _ => ExitError
     );
+  }
+
+  /// <summary>How long the manager waits for one call on a drive (NFR-UI-STEADY).</summary>
+  private static readonly TimeSpan _DRIVE_PATIENCE = TimeSpan.FromSeconds(3);
+
+  /// <summary>How long the manager waits for a remote member; connecting to a healthy one takes seconds.</summary>
+  private static readonly TimeSpan _REMOTE_PATIENCE = TimeSpan.FromSeconds(10);
+
+  /// <summary>
+  /// The manager looks at every drive of the host and must keep answering, so it looks and saves settings
+  /// through a host that gives up on a silent drive. Only <paramref name="lifecycle"/> keeps the real one:
+  /// creating, extending, recovering and deleting pools may take long and must not be cut off half way.
+  /// </summary>
+  private static int _Serve(IHostEnvironment host, PoolLifecycle lifecycle, BackendMemberResolver remoteResolver, CredentialStore credentials, MountRegistry mountRegistry, ServeOptions options) {
+    var patient = new PatientHostEnvironment(host, _DRIVE_PATIENCE);
+    var store = new ManifestStore(patient);
+    var provider = new PoolProvider(patient, store, [new JsonManifestSource(store), new NativeScanSource(patient)],
+      remoteResolver: new PatientRemoteResolver(remoteResolver, _REMOTE_PATIENCE));
+    return new ServeCommand(patient, store, provider, new PoolLifecycle(patient, store), lifecycle, remoteResolver, credentials, mountRegistry).Run(options);
   }
 
   /// <summary>Accepts the documented two-token form (`dbmount pool create …`) by folding it into the internal "pool-create" verb.</summary>

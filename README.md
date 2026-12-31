@@ -322,6 +322,8 @@ preference:
 - **Dashboard** — one card per pool: a capacity donut, the RAM→fast→capacity
   tier topology with animated flow lines, per-member usage bars and health, and
   the full lifecycle actions (mount, browse, health/fix, duplication, settings…).
+  A drive or share that stops answering costs that member only: the page keeps
+  its pace and says when the member was last seen.
 - **Create a pool** — stack up members (local folder/drive, UNC, or any remote
   URI) with a per-member role and a folder browser; no JSON required.
 - **Settings** — every pool knob as a labelled control (mount location, write

@@ -21,10 +21,14 @@ internal sealed class NeedsMountTargetException(string message) : Exception(mess
 /// per-session bearer token so no other local user can drive it (SEC — management API
 /// authenticated). The same page is what the desktop shim hosts.
 /// </summary>
+/// <param name="host">A host that gives up on a drive that does not answer; everything here but <paramref name="lifecycle"/> uses it.</param>
+/// <param name="settings">Edits a pool's settings; never held up by a silent drive.</param>
+/// <param name="lifecycle">Creates, extends, recovers and deletes pools; takes as long as the drives do.</param>
 internal sealed class ServeCommand(
-  IHostEnvironment host,
+  PatientHostEnvironment host,
   ManifestStore store,
   IPoolProvider provider,
+  PoolLifecycle settings,
   PoolLifecycle lifecycle,
   BackendMemberResolver remoteResolver,
   CredentialStore credentials,
@@ -37,13 +41,12 @@ internal sealed class ServeCommand(
 
   // the manager MANAGES; it does not probe. One background sampler builds the live frame off the
   // client path and caches it as JSON — every SSE client and /api/pools just ship this cache, so a
-  // client connection can never stall on a drive scan. Discovery (the expensive drive walk) is
-  // cached separately and refreshed slowly; a mounted pool's per-storage space comes from the
-  // pool's own published snapshot, never a fresh disk probe here.
-  private volatile string _frameJson = "{\"pools\":[]}";
-  private readonly Lock _discoLock = new();
-  private DateTime _discoAtUtc = DateTime.MinValue;
-  private IReadOnlyList<DiscoveredPool>? _disco;
+  // client connection can never stall on a drive scan. Discovery (the expensive drive walk) runs on a
+  // thread of its own and the sampler takes its latest result, so it cannot stall either; a mounted
+  // pool's per-storage space comes from the pool's own published snapshot, never a fresh disk probe here.
+  private volatile string _frameJson = "{\"pools\":[],\"looking\":true}";
+  private LatestKnown<IReadOnlyList<DiscoveredPool>> _discovery = null!;
+  private readonly MemberSightings _sightings = new();
 
   private sealed record DiscoveredPool(PoolRef Pool, PoolHealth Health, IReadOnlyDictionary<Guid, (long free, long total)> MemberSpace);
 
@@ -53,6 +56,7 @@ internal sealed class ServeCommand(
     this._token = string.IsNullOrWhiteSpace(options.Token) ? _NewToken() : options.Token!;
     var prefix = $"http://127.0.0.1:{options.Port}/";
 
+    this._discovery = new(this._LookAtDrives, _DISCOVERY_FRESH);
     using var stop = new ManualResetEventSlim();
     var announced = false;
 
@@ -233,7 +237,7 @@ internal sealed class ServeCommand(
           this._WriteJson(context, _Guard(() => {
             var pool = this._Discover(this._RequirePool(request));
             var memberId = Guid.TryParse(request.QueryString["member"], out var id) ? id : throw new ManifestException("member-limits needs ?member=<id>");
-            lifecycle.SetMemberLimits(pool.Manifest, memberId, _ParseLimits(request.QueryString));
+            settings.SetMemberLimits(pool.Manifest, memberId, _ParseLimits(request.QueryString));
             return this._ApplyLive(pool);
           }));
           break;
@@ -241,7 +245,7 @@ internal sealed class ServeCommand(
           this._WriteJson(context, _Guard(() => {
             var pool = this._Discover(this._RequirePool(request));
             var memberId = Guid.TryParse(request.QueryString["member"], out var id) ? id : throw new ManifestException("member-role needs ?member=<id>");
-            lifecycle.SetMemberRole(pool.Manifest, memberId, _ParseRole(request.QueryString["role"]));
+            settings.SetMemberRole(pool.Manifest, memberId, _ParseRole(request.QueryString["role"]));
             return this._ApplyLive(pool);
           }));
           break;
@@ -374,114 +378,126 @@ internal sealed class ServeCommand(
     }
   }
 
-  /// <summary>Discovery + health + per-member space, cached and refreshed slowly — the expensive drive walk runs at most every few seconds regardless of how many clients are connected.</summary>
-  private IReadOnlyList<DiscoveredPool> _Discovery() {
-    lock (this._discoLock)
-      if (this._disco != null && DateTime.UtcNow - this._discoAtUtc < TimeSpan.FromSeconds(3))
-        return this._disco;
+  /// <summary>How long a drive walk counts as current; the walk is the expensive part, however many clients watch.</summary>
+  private static readonly TimeSpan _DISCOVERY_FRESH = TimeSpan.FromSeconds(3);
 
-    var built = provider.Discover().Select(pool => {
-      var health = provider.Inspect(pool);
-      var space = health.Members.ToDictionary(m => m.MemberId, m => this._MemberSpace(m));
-      return new DiscoveredPool(pool, health, space);
-    }).ToArray();
+  /// <summary>Discovery + health + per-member space: the drive walk, run in the background only.</summary>
+  private IReadOnlyList<DiscoveredPool> _LookAtDrives() => [.. provider.Discover().Select(pool => {
+    var health = provider.Inspect(pool);
+    var space = health.Members.ToDictionary(m => m.MemberId, this._MemberSpace);
+    foreach (var member in health.OnlineMembers)
+      this._sightings.Saw(member.MemberId, DateTime.UtcNow, space[member.MemberId].free, space[member.MemberId].total);
 
-    lock (this._discoLock) {
-      this._disco = built;
-      this._discoAtUtc = DateTime.UtcNow;
-    }
+    return new DiscoveredPool(pool, health, space);
+  })];
 
-    return built;
-  }
-
-  /// <summary>Live pool DTOs: slowly-cached discovery merged with the mounted pool's own published snapshot (space + metrics).</summary>
+  /// <summary>
+  /// Live pool DTOs: the last drive walk merged with the registry's settings (so a saved one shows at
+  /// once) and the mounted pool's own published snapshot (space + metrics). Reads only the manager's own
+  /// files, so no drive can hold it up.
+  /// </summary>
   private object _BuildFrame() {
+    if (!this._discovery.TryRead(out var discovered))
+      return new { jobs = this._RunningJobs(), looking = true, pools = Array.Empty<object>(), stampUtc = DateTime.UtcNow.ToString("O") };
+
     var mounted = mountRegistry.List().ToDictionary(m => m.PoolId);
+    var registered = store.LoadRegistry().DistinctBy(m => m.PoolId).ToDictionary(m => m.PoolId);
+    // a member whose data is being evacuated is neither healthy nor broken; it is on its way out
+    var evacuating = this._jobs.Running()
+      .Where(j => j.Kind is "remove-media" or "replace-media" && j.Subject.Length > 0)
+      .Select(j => j.Subject).ToHashSet(StringComparer.OrdinalIgnoreCase);
+
     return new {
       // running jobs ride the live feed every client already has open, so a long operation shows
       // real progress without each tab polling for it — and survives a page reload mid-run
       jobs = this._RunningJobs(),
-      pools = this._Discovery().Select(d => {
-        var (pool, health, discoveredSpace) = d;
-        var snapshot = mounted.ContainsKey(pool.PoolId) ? this._metrics.TryRead(pool.PoolId) : null;
-        // mounted → the POOL reports each storage's live space; unmounted → the slow discovery probe
-        var liveSpace = snapshot?.MemberSpace.ToDictionary(s => s.MemberId) ?? [];
-        var liveHealth = snapshot?.MemberHealth.ToDictionary(h => h.MemberId) ?? [];
-        // a member whose data is being evacuated is neither healthy nor broken; it is on its way out
-        var evacuating = this._jobs.Running()
-          .Where(j => j.Kind is "remove-media" or "replace-media" && j.Subject.Length > 0)
-          .Select(j => j.Subject).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        return new {
-          id = pool.PoolId,
-          name = pool.Name,
-          source = pool.IsVirtual ? "native" : "manifest",
-          degraded = health.IsDegraded,
-          mounted = mounted.TryGetValue(pool.PoolId, out var entry) ? entry.Target : null,
-          configuredTarget = pool.Manifest.Mount?.Target,
-          duplication = _DuplicationOf(pool.Manifest),
-          allowSamePhysical = _AllowSamePhysicalOf(pool.Manifest),
-          placementStrategy = _PlacementStringOf(pool.Manifest, "strategy") ?? "most-free-space",
-          bytesFree = snapshot?.BytesFree ?? health.BytesFree,
-          bytesTotal = snapshot?.BytesTotal ?? health.BytesTotal,
-          failureDomains = health.IndependentFailureDomains,
-          warnings = health.Warnings,
-          members = health.Members.Select(m => {
-            var hasLive = liveSpace.TryGetValue(m.MemberId, out var live);
-            var free = hasLive ? live!.BytesFree : discoveredSpace.TryGetValue(m.MemberId, out var f) ? f.free : 0;
-            var total = hasLive ? live!.BytesTotal : discoveredSpace.TryGetValue(m.MemberId, out var t) ? t.total : 0;
-            var smart = liveHealth.GetValueOrDefault(m.MemberId);
-            return new {
-              id = m.MemberId,
-              path = m.ResolvedPath,
-              label = m.Label,
-              role = m.Role.ToString().ToLowerInvariant(),
-              online = m.Online,
-              network = m.Network,
-              bytesFree = free,
-              bytesTotal = total,
-              // ONE state for the dashboard to colour by, resolved here rather than in the browser
-              // so the precedence is stated once: being evacuated or gone outranks anything SMART
-              // has to say about a disk that is on its way out anyway.
-              state = !m.Online ? "detached"
-                : evacuating.Contains(m.MemberId.ToString()) ? "replacing"
-                : (smart?.Health ?? "unknown").ToLowerInvariant(),
-              health = smart?.Health?.ToLowerInvariant() ?? "unknown",
-              healthDetail = smart?.Detail,
-              temperatureC = smart?.TemperatureCelsius,
-              percentUsed = smart?.PercentUsed,
-              sparePercent = smart?.SparePercent,
-              reallocatedSectors = smart?.ReallocatedSectors,
-              pendingSectors = smart?.PendingSectors,
-              mediaErrors = smart?.MediaErrors,
-              powerOnHours = smart?.PowerOnHours,
-              model = smart?.Model,
-              limits = pool.Manifest.FindMember(m.MemberId)?.EffectiveLimits,
-            };
-          }),
-          metrics = snapshot == null ? null : new {
-            snapshot.ReadBytes,
-            snapshot.WrittenBytes,
-            snapshot.CacheHitRate,
-            snapshot.DirtyFiles,
-            snapshot.DrainedFiles,
-            snapshot.CacheReadUsedBytes,
-            snapshot.CacheReadMaxBytes,
-            snapshot.CacheWriteUsedBytes,
-            snapshot.CacheWriteMaxBytes,
-            memberLatencies = snapshot.MemberLatencies,
-            activity = snapshot.RecentActivity,
-          },
-        };
-      }),
+      pools = discovered
+        .Where(d => d.Pool.IsVirtual || registered.ContainsKey(d.Pool.PoolId)) // else forgotten or deleted since the walk
+        .Select(d => this._PoolFrame(d, registered.GetValueOrDefault(d.Pool.PoolId), mounted.GetValueOrDefault(d.Pool.PoolId), evacuating)),
       stampUtc = DateTime.UtcNow.ToString("O"),
     };
   }
 
-  /// <summary>Invalidates the discovery cache so the next sample reflects a create/mount/delete immediately.</summary>
-  private void _InvalidateDiscovery() {
-    lock (this._discoLock)
-      this._discoAtUtc = DateTime.MinValue;
+  private object _PoolFrame(DiscoveredPool discovered, PoolManifest? registered, MountEntry? mount, HashSet<string> evacuating) {
+    var (pool, health, discoveredSpace) = discovered;
+    var manifest = registered ?? pool.Manifest;
+    var snapshot = mount != null ? this._metrics.TryRead(pool.PoolId) : null;
+    // mounted → the POOL reports each storage's live space; unmounted → the slow discovery probe
+    var liveSpace = snapshot?.MemberSpace.ToDictionary(s => s.MemberId) ?? [];
+    var liveHealth = snapshot?.MemberHealth.ToDictionary(h => h.MemberId) ?? [];
+    return new {
+      id = pool.PoolId,
+      name = manifest.Name,
+      source = manifest.IsVirtual ? "native" : "manifest",
+      degraded = health.IsDegraded,
+      mounted = mount?.Target,
+      configuredTarget = manifest.Mount?.Target,
+      duplication = _DuplicationOf(manifest),
+      allowSamePhysical = _AllowSamePhysicalOf(manifest),
+      placementStrategy = _PlacementStringOf(manifest, "strategy") ?? "most-free-space",
+      bytesFree = snapshot?.BytesFree ?? health.BytesFree,
+      bytesTotal = snapshot?.BytesTotal ?? health.BytesTotal,
+      failureDomains = health.IndependentFailureDomains,
+      warnings = health.Warnings,
+      members = health.Members.Where(m => manifest.FindMember(m.MemberId) != null).Select(m => {
+        var definition = manifest.FindMember(m.MemberId)!;
+        var seen = this._sightings.Last(m.MemberId);
+        var (free, total) = liveSpace.TryGetValue(m.MemberId, out var live) ? (live.BytesFree, live.BytesTotal)
+          : discoveredSpace.TryGetValue(m.MemberId, out var walked) ? walked
+          : (0L, 0L);
+        if (total == 0 && !m.Answers && seen is { } last)
+          (free, total) = (last.BytesFree, last.BytesTotal);
+
+        var smart = liveHealth.GetValueOrDefault(m.MemberId);
+        return new {
+          id = m.MemberId,
+          path = m.ResolvedPath,
+          label = m.Label,
+          role = definition.Role.ToString().ToLowerInvariant(),
+          online = m.Online,
+          network = m.Network,
+          bytesFree = free,
+          bytesTotal = total,
+          // ONE state for the dashboard to colour by, resolved here rather than in the browser
+          // so the precedence is stated once: silent, gone or being evacuated outranks anything SMART
+          // has to say about a disk that is on its way out anyway.
+          state = !m.Answers ? "silent"
+            : !m.Online ? "detached"
+            : evacuating.Contains(m.MemberId.ToString()) ? "replacing"
+            : (smart?.Health ?? "unknown").ToLowerInvariant(),
+          lastSeenUtc = seen?.Utc.ToString("O"),
+          health = smart?.Health?.ToLowerInvariant() ?? "unknown",
+          healthDetail = smart?.Detail,
+          temperatureC = smart?.TemperatureCelsius,
+          percentUsed = smart?.PercentUsed,
+          sparePercent = smart?.SparePercent,
+          reallocatedSectors = smart?.ReallocatedSectors,
+          pendingSectors = smart?.PendingSectors,
+          mediaErrors = smart?.MediaErrors,
+          powerOnHours = smart?.PowerOnHours,
+          model = smart?.Model,
+          limits = definition.EffectiveLimits,
+        };
+      }),
+      metrics = snapshot == null ? null : new {
+        snapshot.StampUtc, // a pool whose process stands still keeps its last snapshot; the page says how old it is
+        snapshot.ReadBytes,
+        snapshot.WrittenBytes,
+        snapshot.CacheHitRate,
+        snapshot.DirtyFiles,
+        snapshot.DrainedFiles,
+        snapshot.CacheReadUsedBytes,
+        snapshot.CacheReadMaxBytes,
+        snapshot.CacheWriteUsedBytes,
+        snapshot.CacheWriteMaxBytes,
+        memberLatencies = snapshot.MemberLatencies,
+        activity = snapshot.RecentActivity,
+      },
+    };
   }
+
+  /// <summary>Invalidates the discovery cache so the next sample reflects a create/mount/delete immediately.</summary>
+  private void _InvalidateDiscovery() => this._discovery.Invalidate();
 
   /// <summary>
   /// Read-only directory listing that backs the web folder picker — a browser can't open a
@@ -490,18 +506,27 @@ internal sealed class ServeCommand(
   /// </summary>
   private object _FsList(HttpListenerRequest request) {
     var path = request.QueryString["path"];
-    if (string.IsNullOrWhiteSpace(path) || !host.DirectoryExists(path))
-      return new { path = (string?)null, parent = (string?)null, dirs = _DirEntries(host.EnumerateVolumeRoots()) };
+    string? error = null;
+    try {
+      if (!string.IsNullOrWhiteSpace(path) && !host.DirectoryExists(path))
+        path = null;
+    } catch (DriveSilentException e) {
+      (path, error) = (null, e.Message);
+    }
+
+    if (string.IsNullOrWhiteSpace(path))
+      return new { path = (string?)null, parent = (string?)null, dirs = _DirEntries(host.EnumerateVolumeRoots()), error };
 
     var parent = Path.GetDirectoryName(path.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
     string[] children;
     try {
       children = host.EnumerateDirectories(path).ToArray();
-    } catch (Exception) {
+    } catch (Exception e) {
       children = []; // unreadable folder — show it empty rather than failing the picker
+      error = e.Message;
     }
 
-    return new { path, parent = string.IsNullOrEmpty(parent) ? null : parent, dirs = _DirEntries(children) };
+    return new { path, parent = string.IsNullOrEmpty(parent) ? null : parent, dirs = _DirEntries(children), error };
   }
 
   private static object[] _DirEntries(IEnumerable<string> paths)
@@ -996,7 +1021,7 @@ internal sealed class ServeCommand(
     if (body?.Level == null)
       throw new ManifestException("duplication needs a level (1-10)");
 
-    lifecycle.SetDuplication(pool.Manifest, body.Level.Value, string.IsNullOrWhiteSpace(body.Folder) ? null : body.Folder, body.AllowSamePhysical, body.Strategy);
+    settings.SetDuplication(pool.Manifest, body.Level.Value, string.IsNullOrWhiteSpace(body.Folder) ? null : body.Folder, body.AllowSamePhysical, body.Strategy);
     return this._ApplyLive(pool);
   });
 
@@ -1028,7 +1053,7 @@ internal sealed class ServeCommand(
     if (string.IsNullOrWhiteSpace(body?.Json))
       throw new ManifestException("settings need a JSON object");
 
-    lifecycle.SetConfig(pool.Manifest, body.Json);
+    settings.SetConfig(pool.Manifest, body.Json);
     return this._ApplyLive(pool);
   });
 
@@ -1038,7 +1063,7 @@ internal sealed class ServeCommand(
   private object _SetMountTarget(HttpListenerRequest request) => _Guard(() => {
     var body = _ReadBody<MountTargetBody>(request);
     var pool = this._Discover(this._RequirePool(request));
-    lifecycle.SetMountTarget(pool.Manifest, body?.Target);
+    settings.SetMountTarget(pool.Manifest, body?.Target);
     return mountRegistry.Find(pool.PoolId.ToString()) != null
       ? "saved — unmount and mount again to move the running pool to the new location"
       : "saved — takes effect on the next mount";
@@ -1169,12 +1194,19 @@ internal sealed class ServeCommand(
     _ => MemberRole.Capacity,
   };
 
+  /// <summary>
+  /// The pool a request names: from the registry, which needs no drive (NFR-UI-APPLY), then from the
+  /// last walk, and only for a pool neither knows from a walk of its own.
+  /// </summary>
   private PoolRef _Discover(string nameOrId) {
-    var pools = provider.Discover();
-    var pool = Guid.TryParse(nameOrId, out var id)
-      ? pools.FirstOrDefault(p => p.PoolId == id)
-      : pools.FirstOrDefault(p => p.Name.Equals(nameOrId, StringComparison.OrdinalIgnoreCase));
-    return pool ?? throw new ManifestException($"no pool '{nameOrId}'");
+    var isId = Guid.TryParse(nameOrId, out var id);
+    return _Named(store.LoadRegistry().Select(m => new PoolRef(m.PoolId, m.Name, m.IsVirtual, m)))
+           ?? (this._discovery.TryRead(out var known) ? _Named(known.Select(d => d.Pool).Where(p => p.IsVirtual)) : null)
+           ?? _Named(provider.Discover())
+           ?? throw new ManifestException($"no pool '{nameOrId}'");
+
+    PoolRef? _Named(IEnumerable<PoolRef> pools)
+      => pools.FirstOrDefault(p => isId ? p.PoolId == id : p.Name.Equals(nameOrId, StringComparison.OrdinalIgnoreCase));
   }
 
   /// <summary>

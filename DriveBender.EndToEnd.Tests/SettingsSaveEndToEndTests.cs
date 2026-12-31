@@ -139,4 +139,24 @@ public class SettingsSaveEndToEndTests {
     File.WriteAllBytes(Path.Combine(this._mountPath, "after-the-saves.bin"), [1, 2, 3]);
   }
 
+  [Test]
+  [Category("HappyPath")]
+  [Description("Settings are saved again and again on an idle mounted pool: the live stream never drops and each saved value is in the frame right after the save.")]
+  public void Save_GivenAnIdleMountedPool_ThenTheStreamStaysAndTheNextFrameHasTheValue() {
+    using var watch = this._daemon.WatchStream();
+    for (var round = 0; round < 8; ++round) {
+      var level = 1 + round % 2;
+      var saved = this._daemon.PostJson($"api/pool/duplication?pool={this._poolName}", new { level });
+      saved.GetProperty("ok").GetBoolean().Should().BeTrue($"the save must be accepted: {saved}");
+
+      Thread.Sleep(2000); // the frame under way when the save returned, and the one after it
+      var pool = this._daemon.GetJson("api/pools").GetProperty("pools").EnumerateArray().Single(p => p.GetProperty("name").GetString() == this._poolName);
+      pool.GetProperty("duplication").GetInt32().Should().Be(level, "a saved setting shows in the next frame");
+    }
+
+    watch.Drops.Should().Be(0, $"saving must not interrupt the live connection; last error: {watch.LastError}{Environment.NewLine}{this._daemon.Log}");
+    watch.Frames.Should().BeGreaterThan(8);
+    this._IsMounted().Should().BeTrue();
+  }
+
 }

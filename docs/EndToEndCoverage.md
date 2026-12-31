@@ -7,9 +7,9 @@ real filesystem driver and a real browser.
 `.trx` results of the Windows and Linux CI jobs. Do not edit it by hand — a hand-kept matrix
 drifts the moment a test is added or starts failing, and then quietly misleads.
 
-Generated from run: [51298559707](https://github.com/Hawkynt/DriveBenderUtility/actions/runs/51298559707).
+Generated from run: [52902349072](https://github.com/Hawkynt/DriveBenderUtility/actions/runs/52902349072).
 
-251 scenarios — 231 passing on at least one target, 0 failing.
+254 scenarios — 234 passing on at least one target, 0 failing.
 
 | Area | Scenario | What it covers | Windows | Linux |
 | --- | --- | --- | :---: | :---: |
@@ -68,6 +68,7 @@ Generated from run: [51298559707](https://github.com/Hawkynt/DriveBenderUtility/
 | Durability | `Crash_GivenStagedWritesWereInterrupted_ThenNoInternalFileIsExposedToTheUser` | A power cut leaves half-written staging files on the members; none of them may show up in the pool as if they were the user's. | pass | pass |
 | Durability | `Divergence_GivenEachMemberTookAWriteWhileTheOtherWasAway_ThenOneWholeVersionIsServed` | Each member took a write while the other was away: the pool serves one whole version, never a mixture of the two. | pass | pass |
 | FolderRenameRace | `RenameFolder_WhileAChildIsBeingWritten_ThenNoAcknowledgedWriteIsLost` | A folder renamed under files that are being written: no write the pool acknowledged may go missing. | skipped | pass |
+| HangingDrive | `Dashboard_GivenADriveStopsAnswering_ThenOnlyItsMemberIsLost` | A drive stops answering: the dashboard keeps its pace, only that member is reported as not answering, settings are still saved at once, and the member is back when the drive is. | skipped | pass |
 | HeterogeneousDevice | `Duplication_GivenOneCopyOnEachDevice_ThenBothCopiesAreWhole` | A file mirrored across a fast and a slow disk is byte-identical on both, whichever of them took it first. | skipped | skipped |
 | HeterogeneousDevice | `Duplication_GivenOneCopyOnEachDevice_ThenReadsAreNotHeldToTheSlowDisksPace` | With one copy on a fast disk and one on a slow one, reading the file is not held to the slow disk's pace. | skipped | skipped |
 | HeterogeneousDevice | `Health_GivenAMemberOnARealDevice_ThenItsSmartStateReachesTheSnapshot` | A member on a real block device reports that device's SMART health into the live snapshot the dashboard reads. | skipped | skipped |
@@ -113,6 +114,7 @@ Generated from run: [51298559707](https://github.com/Hawkynt/DriveBenderUtility/
 | MemberLoss | `Capacity_GivenTheMountedPool_ThenTheReportedSizeTracksTheStorageBehindIt` | Given The Mounted Pool , then The Reported Size Tracks The Storage Behind It | pass | skipped |
 | MemberLoss | `Duplication_GivenTheConfiguredPool_ThenEveryFileReallyExistsTwice` | Given The Configured Pool , then Every File Really Exists Twice | pass | pass |
 | MemberLoss | `Eject_GivenAFileIsDeletedWhileAMemberIsAway_ThenItDoesNotResurrectOnItsReturn` | Given AFile Is Deleted While AMember Is Away , then It Does Not Resurrect On Its Return | pass | pass |
+| MemberLoss | `Eject_GivenAFileStaysOpenAcrossTheReturn_ThenEveryAcknowledgedWriteIsOnEveryCopy` | Given AFile Stays Open Across The Return , then Every Acknowledged Write Is On Every Copy | pass | pass |
 | MemberLoss | `Eject_GivenAMemberIsAway_ThenWritesStillSucceedAndHealWhenItReturns` | Given AMember Is Away , then Writes Still Succeed And Heal , when It Returns | pass | pass |
 | MemberLoss | `Eject_GivenAMemberIsPulled_ThenExistingFilesStayReadableFromTheSurvivor` | Given AMember Is Pulled , then Existing Files Stay Readable From The Survivor | pass | pass |
 | MemberLoss | `Eject_GivenAMemberReturnsWhileIoIsInFlight_ThenNothingIsCorruptedOrStalled` | Given AMember Returns While Io Is In Flight , then Nothing Is Corrupted Or Stalled | pass | pass |
@@ -133,6 +135,7 @@ Generated from run: [51298559707](https://github.com/Hawkynt/DriveBenderUtility/
 | PerformanceMatrix | `Scatter_OverlappedIoAcrossStorages` | What overlapping the block loads is worth: one storage held at queue depth 1, the same storage overlapped, and a file whose two copies are read together. | skipped | skipped |
 | PerformanceMatrix | `Small_FileIops_AcrossConcurrency` | Small-file (<4 KiB) create/write/close and read IOPS, single- and multi-threaded. | skipped | skipped |
 | SettingsSave | `Save_GivenAMountedPoolUnderWrites_ThenNeitherTheServiceNorTheMountIsLost` | Settings are saved several times on a mounted pool that is being written to: the live stream stays up, the API keeps answering, the pool stays mounted and the writes keep succeeding. | pass | pass |
+| SettingsSave | `Save_GivenAnIdleMountedPool_ThenTheStreamStaysAndTheNextFrameHasTheValue` | Settings are saved again and again on an idle mounted pool: the live stream never drops and each saved value is in the frame right after the save. | pass | pass |
 | SharedAccess | `Durability_GivenAnUnmountAndRemount_ThenEverythingWrittenIsStillThere` | Given An Unmount And Remount , then Everything Written Is Still There | pass | pass |
 | SharedAccess | `Namespace_GivenParallelCreateRenameDelete_ThenTheDirectoryStaysConsistent` | Given Parallel Create Rename Delete , then The Directory Stays Consistent | pass | pass |
 | SharedAccess | `SharedFile_GivenAppendersOnSeparateFiles_ThenEveryByteSurvives` | Given Appenders On Separate Files , then Every Byte Survives | pass | pass |

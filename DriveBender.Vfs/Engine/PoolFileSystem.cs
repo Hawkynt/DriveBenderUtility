@@ -374,6 +374,7 @@ public sealed class PoolFileSystem : IPoolFileSystem {
   /// <summary>How long a member's measured latency still counts for placement and read routing once it stops being refreshed.</summary>
   public static readonly TimeSpan LatencyStaleAfter = TimeSpan.FromSeconds(1);
   private readonly ShadowNamespace _shadow = new();
+  private readonly MissedWrites _missed = new();
 
   /// <summary>
   /// Held SHARED by every operation that writes, creates, moves or removes something under a path —
@@ -475,7 +476,8 @@ public sealed class PoolFileSystem : IPoolFileSystem {
       members.ToDictionary(m => m.Io.MemberId, m => m.Role),
       members.ToDictionary(m => m.Io.MemberId, m => m.ReserveBytes),
       this._PlacementLoad, // new files go where the least work is already queued, or owed
-      member => this._IsCoolingDown(member.MemberId)); // and never at one that just refused a write
+      member => this._IsCoolingDown(member.MemberId), // and never at one that just refused a write
+      this._missed);
 
     this._queues = new(effectiveConfig, members.ToDictionary(m => m.Io.MemberId, m => m.Role));
     this._queues.SetThrottles(members.Select(m => (m.Io.MemberId, m.EffectiveLimits)));
@@ -523,7 +525,18 @@ public sealed class PoolFileSystem : IPoolFileSystem {
   public MemberLossPolicy MemberLossPolicy => this._memberLossPolicy;
 
   /// <summary>Polls member reachability and reacts per the drive-loss policy; the host/scheduler drives this (§10 SAFE-DEGRADE).</summary>
-  public bool PollMembers() => this._watcher.Poll();
+  public bool PollMembers() {
+    var changed = this._watcher.Poll();
+
+    // a member that went and came back between two polls: only the writes that missed it know
+    foreach (var member in this._members)
+      if (this._missed.IsAway(member.Io.MemberId) && member.Io.IsOnline && this._watcher.IsConsideredOnline(member.Io.MemberId)) {
+        this._OnMemberReturned(member.Io);
+        changed = true;
+      }
+
+    return changed;
+  }
 
   /// <summary>
   /// Applies non-structural config changes to a mounted pool without unmount (CFG.reload):
@@ -625,7 +638,105 @@ public sealed class PoolFileSystem : IPoolFileSystem {
     DriveBender.Logger("Member rate limits reloaded live");
   }
 
+  /// <summary>
+  /// Records which members a content change of this file passes by (SAFE-OFFLINE). Called under the
+  /// path's write lease on BOTH sides of the change: before the copies are resolved, so a member back
+  /// but not yet dealt with is left out of them; after the change, for one that dropped out during it.
+  /// </summary>
+  private void _NoteMissedWrite(string normalized) {
+    foreach (var member in this._members) {
+      var id = member.Io.MemberId;
+      if (!member.Io.IsOnline)
+        this._missed.WentAway(id);
+      if (this._missed.IsAway(id))
+        this._missed.Add(normalized, id);
+    }
+  }
+
+  /// <summary>
+  /// Sets aside the copies of a file that missed a write, so only current ones carry its name; the
+  /// healer makes the missing ones anew. Where every copy missed something none can be trusted over
+  /// the others, and the scrub decides — once no absent member could hold a current one. The caller
+  /// holds the path's write lease.
+  /// </summary>
+  /// <param name="replace">Copy the current version into its place at once, as a resync does, instead of leaving that to the healer.</param>
+  /// <returns>False while a stale copy is still in reach under the name.</returns>
+  private bool _SettleMissedLocked(string normalized, bool replace = false) {
+    if (this._missed.IsEmpty || this._missed.Of(normalized) is not { Count: > 0 } stale)
+      return true;
+
+    var current = this._placement.ResolveCopies(normalized).FirstOrDefault(c => !stale.Contains(c.Volume.MemberId));
+    var holders = this._members.Select(m => m.Io).Where(m => stale.Contains(m.MemberId)).ToArray();
+    if (current == null) {
+      if (this._members.Any(m => !m.Io.IsOnline && !stale.Contains(m.Io.MemberId)))
+        return false; // the current copy may be on the one that is missing
+
+      foreach (var member in holders.Where(m => m.IsOnline))
+        this._missed.Remove(normalized, member.MemberId);
+
+      this._integrity.ScrubFile(normalized, this._Invalidate);
+      this._Invalidate(normalized);
+      return true;
+    }
+
+    var settled = true;
+    foreach (var member in holders.Where(m => m.IsOnline)) {
+      var gone = true;
+      foreach (var shadow in new[] { false, true })
+        try {
+          if (!member.FileExists(normalized, shadow))
+            continue;
+
+          if (!this._integrity.SetAside(member, normalized, shadow))
+            gone = false;
+          else if (replace)
+            try {
+              WholeFilePublisher.CopyBetween(current.Volume, normalized, current.Shadow, member, normalized, shadow,
+                admit: this._AdmitBulkBetween(current.Volume, member));
+            } catch (Exception e) when (e is PoolFsException or IOException) {
+              DriveBender.Logger($"[Warning]Could not replace the stale copy of '{normalized}' on '{member.DisplayName}' yet: {e.Message}");
+
+              // Without an atomic rename the copy was written under the real name, and what broke off
+              // there is the newest file of all. Gone, the healer finds the file a copy short and makes
+              // it; not removable, the member's copy stays known as stale.
+              if (member.FileExists(normalized, shadow))
+                member.Delete(normalized, shadow);
+            }
+        } catch (Exception e) when (e is PoolFsException or IOException) {
+          gone = false;
+        }
+
+      if (gone && !this._missed.IsAway(member.MemberId)) {
+        this._missed.Remove(normalized, member.MemberId);
+        DriveBender.Logger($" - '{normalized}': the copy on '{member.DisplayName}' missed a write and is set aside for a current one");
+      } else
+        settled = false;
+    }
+
+    this._Invalidate(normalized);
+    return settled;
+  }
+
+  /// <summary>
+  /// The stale copies still in reach under a name after <see cref="_SettleMissedLocked"/> could not set
+  /// them aside. <paramref name="copies"/> leaves them out, so whatever moves or removes the name has to
+  /// take them along itself, or the old version turns up under it again.
+  /// </summary>
+  private IReadOnlyList<PhysicalCopy> _StaleCopiesLeft(string normalized, IReadOnlyList<PhysicalCopy> copies) {
+    if (this._missed.IsEmpty || this._missed.Of(normalized) is not { Count: > 0 } stale)
+      return [];
+
+    return [..
+      from member in this._Online
+      where stale.Contains(member.MemberId)
+      from shadow in new[] { false, true }
+      where !copies.Any(c => c.Volume.MemberId == member.MemberId && c.Shadow == shadow) && member.FileExists(normalized, shadow)
+      select new PhysicalCopy(member, shadow)
+    ];
+  }
+
   private void _OnMemberLost(IVolumeIO member) {
+    this._missed.WentAway(member.MemberId);
     this._activity.Publish(ActivityKind.Recovery, "", reason: $"member lost: {member.DisplayName}");
     if (this._memberLossPolicy == MemberLossPolicy.DiscardInaccessible) {
       // drop cached metadata so the next listing reflects only surviving copies…
@@ -656,6 +767,7 @@ public sealed class PoolFileSystem : IPoolFileSystem {
     // 2) a returned member may hold newer/owed data; drop caches so listings see its copies
     this._cache.Metadata.InvalidatePool(this._poolId);
     this._placement.InvalidateAll();
+    this._missed.Returned(member.MemberId); // only now: a copy list made while it was away is gone
 
     // 3) stale content reconciles (the newest write wins) …
     if (this._config.Integrity?.ChecksumDb != false)
@@ -2161,6 +2273,11 @@ public sealed class PoolFileSystem : IPoolFileSystem {
       if (!sameFile && this._staging.ContainsKey(toNormalized) && !this._handles.IsOpen(toNormalized))
         this._PublishStagedLocked(toNormalized);
 
+      // a stale copy of either name would keep it, or turn up under it again
+      this._SettleMissedLocked(fromNormalized);
+      if (!sameFile)
+        this._SettleMissedLocked(toNormalized);
+
       var copies = this._placement.ResolveCopies(fromNormalized);
       if (copies.Count == 0) {
         // not a file — folders resolve by their directory presence (FR-RENAME for directories)
@@ -2195,6 +2312,7 @@ public sealed class PoolFileSystem : IPoolFileSystem {
     if (this._staging.ContainsKey(normalized))
       this._PublishStagedLocked(normalized);
 
+    this._SettleMissedLocked(normalized);
     var copies = this._placement.ResolveCopies(normalized);
     if (copies.Count == 0)
       return; // nothing under the name to keep
@@ -2424,6 +2542,7 @@ public sealed class PoolFileSystem : IPoolFileSystem {
       this._DisplaceLocked(toNormalized);
 
     var targetCopies = sameFile ? [] : this._placement.ResolveCopies(toNormalized);
+    var staleCopies = this._StaleCopiesLeft(fromNormalized, copies);
 
     // A target still being written (open, so its publish could not be done above) has no copy under
     // its name yet — only a temp — but the name is taken all the same. Left alone, its publish at the
@@ -2470,7 +2589,38 @@ public sealed class PoolFileSystem : IPoolFileSystem {
     }
 
     // namespace-atomic per member: the name flips via rename on every member holding a copy (FR-RENAME)
-    foreach (var copy in copies) {
+    foreach (var copy in copies)
+      Move(copy);
+
+    // stale copies nobody could set aside move along, and stay known as stale under the new name; the
+    // current ones have moved by now, so a member that refuses owes the rename instead of failing it
+    foreach (var copy in staleCopies)
+      try {
+        Move(copy);
+      } catch (PoolFsException e) {
+        this._tombstones.Record(JournalOp.Rename, fromNormalized, toNormalized, [copy.Volume.MemberId]);
+        DriveBender.Logger($"[Warning]The stale copy of '{fromNormalized}' on '{copy.Volume.DisplayName}' could not be renamed — recorded for replay: {e.Message}");
+      }
+
+    this._journal.Complete(sequence, JournalOp.Rename);
+    this._writeWatch.Changed(fromNormalized);
+    this._writeWatch.Changed(toNormalized);
+    this._integrity.RenameFile(fromNormalized, toNormalized);
+
+    // a member that is away keeps the replaced file under the new name: the rename it replays finds
+    // the name taken and drops the file that was moved there
+    this._missed.Rename(fromNormalized, toNormalized);
+    if (targetCopies.Count > 0)
+      this._NoteMissedWrite(toNormalized);
+
+    this._handles.RenamePath(fromNormalized, toNormalized);
+    this._shadow.Rename(fromNormalized, toNormalized);
+    this._Invalidate(fromNormalized);
+    this._Invalidate(toNormalized);
+    this._RememberAsideName(fromNormalized, toNormalized);
+    return;
+
+    void Move(PhysicalCopy copy) {
       var parent = PoolPaths.GetParent(toNormalized);
       if (parent.Length > 0)
         copy.Volume.EnsureFolder(parent, false);
@@ -2479,16 +2629,6 @@ public sealed class PoolFileSystem : IPoolFileSystem {
 
       copy.Volume.AtomicReplace(fromNormalized, toNormalized, copy.Shadow);
     }
-
-    this._journal.Complete(sequence, JournalOp.Rename);
-    this._writeWatch.Changed(fromNormalized);
-    this._writeWatch.Changed(toNormalized);
-    this._integrity.RenameFile(fromNormalized, toNormalized);
-    this._handles.RenamePath(fromNormalized, toNormalized);
-    this._shadow.Rename(fromNormalized, toNormalized);
-    this._Invalidate(fromNormalized);
-    this._Invalidate(toNormalized);
-    this._RememberAsideName(fromNormalized, toNormalized);
   }
 
   /// <summary>
@@ -2567,6 +2707,7 @@ public sealed class PoolFileSystem : IPoolFileSystem {
 
     this._journal.Complete(sequence, JournalOp.Rename);
     this._integrity.RenameSubtree(fromNormalized, toNormalized);
+    this._missed.RenameSubtree(fromNormalized, toNormalized);
     this._handles.RenameSubtree(fromNormalized, toNormalized);
     this._shadow.Rename(fromNormalized, toNormalized);
 
@@ -3061,9 +3202,20 @@ public sealed class PoolFileSystem : IPoolFileSystem {
       return;
     }
 
+    this._SettleMissedLocked(normalized); // a stale copy left under the name would bring the file back
     var copies = this._placement.ResolveCopies(normalized);
     if (copies.Count == 0)
       throw new PoolFsException(PoolFsError.NotFound, $"File not found: {path}");
+
+    // one that could not be set aside goes with the file: the bin, and a file kept for its open
+    // handles, only take the current copies
+    foreach (var stale in this._StaleCopiesLeft(normalized, copies))
+      try {
+        stale.Volume.Delete(normalized, stale.Shadow);
+      } catch (PoolFsException e) {
+        this._tombstones.Record(JournalOp.Delete, normalized, null, [stale.Volume.MemberId]);
+        DriveBender.Logger($"[Warning]The stale copy of '{normalized}' on '{stale.Volume.DisplayName}' could not be removed — recorded for replay: {e.Message}");
+      }
 
     // a snapshot that named this path keeps the content: the live file is renamed into the store
     // before the delete takes the rest (docs/Snapshots.md). With the bin on and a single copy, that
@@ -3321,6 +3473,13 @@ public sealed class PoolFileSystem : IPoolFileSystem {
     try {
       lease = this._handles.AcquireWrite(normalized);
       if (this._staging.ContainsKey(normalized) || this._writeBuffer.IsDirty(normalized) || this._handles.IsOpenForWrite(normalized)) {
+        lease.Dispose();
+        gate.Dispose();
+        return null;
+      }
+
+      // a copy known to have missed a write is no candidate for "newest wins", however new it looks
+      if (!this._SettleMissedLocked(normalized, replace: true)) {
         lease.Dispose();
         gate.Dispose();
         return null;
@@ -4430,6 +4589,9 @@ public sealed class PoolFileSystem : IPoolFileSystem {
       // pool without snapshots; once per file and snapshot otherwise, as the path then leaves the set.
       this._PreserveIfPinned(path, wholeFileReplaced: false);
 
+      if (!_IsStagedName(dataPath))
+        this._NoteMissedWrite(path);
+
       IReadOnlyList<PhysicalCopy> copies = this._placement.ResolveCopies(dataPath);
       if (copies.Count == 0)
         throw new PoolFsException(PoolFsError.NotFound, $"File vanished: {path}");
@@ -4624,6 +4786,9 @@ public sealed class PoolFileSystem : IPoolFileSystem {
       this._InvalidateChecksums(dataPath);
       this._cache.Pages.InvalidatePath(this._poolId, dataPath);
       this._cache.Metadata.InvalidatePath(this._poolId, path);
+      if (!_IsStagedName(dataPath))
+        this._NoteMissedWrite(path);
+
       this._writeWatch.Changed(path); // after the bytes landed: a copy racing this write sees it at its commit
       return length;
     } finally {
@@ -4768,7 +4933,8 @@ public sealed class PoolFileSystem : IPoolFileSystem {
     // degrade ONLY for a transient shortfall (a member is actually missing) — a structural one
     // (e.g. an undurable remote backend that can never satisfy the quorum, SAFE-REMOTE) keeps
     // refusing: it would otherwise silently weaken durability forever
-    var memberMissing = this._members.Any(m => !m.Io.IsOnline);
+    // (a member back with a copy that missed a write is missing for this file until that is replaced)
+    var memberMissing = this._members.Any(m => !m.Io.IsOnline) || this._missed.Of(path).Count > 0;
     if (memberMissing && reachableCopies >= 1 && (this._config.Resilience?.AcceptDegradedWrites ?? true)) {
       if (this._degradedAckWarned.TryAdd(path, 0)) {
         DriveBender.Logger($"[Warning]Degraded write on '{path}': only {reachableCopies} of the required {required} copies are reachable — proceeding; the owed copies heal automatically");
@@ -4837,6 +5003,9 @@ public sealed class PoolFileSystem : IPoolFileSystem {
       // lease-taking shell, which would recurse on a NoRecursion lock
       this._FlushPathLocked(path); // pending buffered writes apply before the truncate so ordering stays linear
       var dataPath = this._DataName(path);
+      if (!_IsStagedName(dataPath))
+        this._NoteMissedWrite(path);
+
       var copies = this._placement.ResolveCopies(dataPath);
       if (copies.Count == 0)
         throw new PoolFsException(PoolFsError.NotFound, $"File vanished: {path}");
@@ -4867,6 +5036,9 @@ public sealed class PoolFileSystem : IPoolFileSystem {
         });
 
       this._journal.Complete(sequence, JournalOp.Truncate);
+      if (!staged)
+        this._NoteMissedWrite(path);
+
       this._InvalidateChecksums(dataPath);
       this._cache.Pages.InvalidatePath(this._poolId, dataPath);
       this._cache.Metadata.InvalidatePath(this._poolId, path);
@@ -4926,6 +5098,9 @@ public sealed class PoolFileSystem : IPoolFileSystem {
     // temp visible makes every copy durable first, and a crash before it sweeps the temp regardless.
     var intoStaging = _IsStagedName(dataName);
     if (ops.Count > 0) {
+      if (!intoStaging)
+        this._NoteMissedWrite(normalized);
+
       var copies = this._placement.ResolveCopies(dataName);
       var volatileSequence = journalSequences.Count == 0 && copies.Count > 0 && !intoStaging
         ? this._journal.LogIntent(JournalOp.Write, dataName)
@@ -4966,6 +5141,8 @@ public sealed class PoolFileSystem : IPoolFileSystem {
         throw;
       }
 
+      if (!intoStaging)
+        this._NoteMissedWrite(normalized);
       if (volatileSequence != 0)
         this._journal.Complete(volatileSequence, JournalOp.Write);
     }
@@ -5041,6 +5218,9 @@ public sealed class PoolFileSystem : IPoolFileSystem {
 
   /// <summary>Moves one landing-zone file to storage; false when it was skipped (busy, gone, or nowhere to go).</summary>
   private bool _DrainFile(IVolumeIO landing, string path) {
+    if (this._missed.Contains(path, landing.MemberId))
+      return false; // an older version of the file: replaced by the healer, never moved down
+
     if (this._writeBuffer.IsDirty(path) || this._handles.IsOpen(path))
       return false; // only clean, closed files move (the balancer rule of §6.10 applies here too)
 
@@ -5317,6 +5497,12 @@ public sealed class PoolFileSystem : IPoolFileSystem {
       if (this._staging.ContainsKey(normalized) || this._writeBuffer.IsDirty(normalized) || this._handles.IsOpen(normalized)) {
         this._healQueue.Enqueue(normalized); // re-checked under the lease, and it went active
         return false;
+      }
+
+      // a copy that missed a write exists, but it is not one of the copies the file is owed
+      if (!this._SettleMissedLocked(normalized)) {
+        this._healRetryAtUtc = this._clock() + _HEAL_RETRY_DELAY;
+        return true;
       }
 
       copies = this._placement.ResolveCopies(normalized);
@@ -5735,12 +5921,13 @@ public sealed class PoolFileSystem : IPoolFileSystem {
       // (some renamed, some still the old file), and what recovery has to reconcile. Logged under the
       // temp name, recovery looked at the temps it was about to sweep anyway and left the real copies
       // divergent for good wherever no checksum database was there to notice.
-      if (createSequence == 0 && this._placement.ResolveCopies(normalized).Count > 0)
+      var replaced = this._placement.ResolveCopies(normalized);
+      if (createSequence == 0 && replaced.Count > 0)
         createSequence = this._journal.LogIntent(JournalOp.Create, normalized);
 
       // the version this publish replaces (an overwrite's original, or a file another client
       // published at the name meanwhile) goes to the recycle bin first, where the bin is on
-      this._KeepReplacedInBin(normalized, this._placement.ResolveCopies(normalized));
+      this._KeepReplacedInBin(normalized, replaced);
 
       // the name's block indexes describe what is about to be replaced: gone before the first rename
       this._blocks.Changed(normalized);
@@ -5764,6 +5951,21 @@ public sealed class PoolFileSystem : IPoolFileSystem {
       // nothing (the members shared a disk, and the renames queued there either way).
       foreach (var copy in copies)
         copy.Volume.AtomicReplace(stagedName, normalized, copy.Shadow);
+
+      // A member that came back while the replacement was being written holds the version before it,
+      // and no temp to rename over that. Nor has one that is still away. Neither is a copy now.
+      if (copies.Count > 0 && (replaced.Count > 0 || this._missed.Of(normalized).Count > 0)) {
+        this._NoteMissedWrite(normalized);
+        foreach (var old in replaced)
+          if (!copies.Any(c => c.Volume.MemberId == old.Volume.MemberId && c.Shadow == old.Shadow))
+            this._missed.Add(normalized, old.Volume.MemberId);
+
+        foreach (var copy in copies)
+          if (!this._missed.IsAway(copy.Volume.MemberId) && !_CanRead(copy.Volume, normalized, !copy.Shadow))
+            this._missed.Remove(normalized, copy.Volume.MemberId);
+
+        healAfter |= this._missed.Of(normalized).Count > 0;
+      }
     } catch {
       // The entry removed above is the only record that this path has a temp waiting to become
       // real, and the rename is done once per copy — so one that throws (a member that dropped, a

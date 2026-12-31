@@ -404,6 +404,13 @@ unreachable). Behaviour reuses the drive-loss model (`SAFE-DEGRADE`, §10):
 - **Member return / reconciliation**: when a member reappears, a background pass
   reconciles the duplication invariant and replays deferred copies (reuses
   `IntegrityChecker`/`DuplicationManager`).
+- **A copy that missed a write is not a copy** (Must): a file written while a
+  member is away is stale on that member. From the moment the member is back until
+  that copy is replaced, it is neither read nor written, does not count towards the
+  duplication level, and no timestamp makes it win over a copy that has the write.
+  It is replaced as soon as the file is not being written, however long after the
+  return that is; the old version is kept under `conflicts/` on its member. Only
+  when every copy missed something does the newest write decide.
 - **Network members** (`network: true`): treated as higher-latency, possibly
   weaker-durability. `fsync` semantics on UNC are validated per share; if the
   share cannot guarantee durable flush, the member is ineligible to satisfy
@@ -1184,6 +1191,8 @@ compatibility) so a future field isn't dropped by an older GUI.
 | NFR-UI-XPLAT | Must | The GUI builds and runs from one codebase on Windows and Linux with equivalent functionality. |
 | NFR-UI-UX | Must | GUI is responsive (<100 ms UI feedback), keyboard-navigable, themed (light/dark), accessible (labels + contrast), and never risks data without a clear confirmation. |
 | NFR-UI-LIVE | Should | Dashboard metrics update at ≥ 1 Hz with negligible engine overhead (< 1% CPU). |
+| NFR-UI-STEADY | Must | One drive, share or remote that stops answering costs the dashboard that member only: frames keep coming at 1 Hz, the member is shown as not answering with the time it was last seen and its last known space, and every other pool stays manageable. A call that is not back within its limit (3 s for a drive, 10 s for a remote) counts as no answer, and the drive is not asked again until that call returns. What stands still says so: statistics older than 5 s carry their age, and the live indicator reports a connection that has brought no frame for 5 s. |
+| NFR-UI-APPLY | Must | Saving a setting never waits for a drive walk and never interrupts the live connection: the new value is in the next frame, and a mounted pool keeps publishing its metrics while it applies the change. A manifest copy that could not be written to a silent member is reconciled at the next mount (SAFE-MANIFEST); "no answer" is never taken for "no marker". |
 
 ---
 
