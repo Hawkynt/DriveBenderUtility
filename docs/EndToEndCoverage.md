@@ -7,9 +7,9 @@ real filesystem driver and a real browser.
 `.trx` results of the Windows and Linux CI jobs. Do not edit it by hand — a hand-kept matrix
 drifts the moment a test is added or starts failing, and then quietly misleads.
 
-Generated from run: [52902349072](https://github.com/Hawkynt/DriveBenderUtility/actions/runs/52902349072).
+Generated from run: [52926885617](https://github.com/Hawkynt/DriveBenderUtility/actions/runs/52926885617).
 
-254 scenarios — 234 passing on at least one target, 0 failing.
+256 scenarios — 236 passing on at least one target, 2 failing.
 
 | Area | Scenario | What it covers | Windows | Linux |
 | --- | --- | --- | :---: | :---: |
@@ -77,6 +77,8 @@ Generated from run: [52902349072](https://github.com/Hawkynt/DriveBenderUtility/
 | HeterogeneousDevice | `SlowMember_WhenItRunsCompletelyOutOfSpace_ThenTheRefusalIsCleanAndStoredDataIsIntact` | Filling the only disk in a pool right up is refused cleanly, and everything already stored stays readable and whole. | skipped | skipped |
 | HeterogeneousDevice | `Tiering_GivenTheCapacityDiskIsGenuinelySlow_ThenAWriteBurstRunsAtTheFastTiersPace` | With a genuinely slow capacity disk behind a fast landing zone, a write burst still runs at the fast tier's pace rather than the slow disk's. | skipped | skipped |
 | HeterogeneousDevice | `Tiering_WhenTheBurstDrainsDownToTheSlowDisk_ThenEveryByteArrivesIntact` | Everything the fast tier absorbed arrives byte-for-byte on the slow capacity disk when the drainer moves it down. | skipped | skipped |
+| History | `History_GivenAnUnknownMetric_ThenTheReasonIsAnswered` | A history request that makes no sense is refused with a reason instead of an empty answer. | pass | pass |
+| History | `History_GivenTheMountProcessIsKilled_ThenWhatWasMeasuredIsKeptAndItGoesOn` | What a pool measured is still there after its process was killed and the pool mounted again, and measuring goes on; the history can be read while the pool is unmounted. | pass | pass |
 | IdleMember | `Idle_GivenADiskJoinedAsIdle_ThenItTakesNothingUntilAnotherDiskIsRetiredOntoIt` | A disk joined as idle takes no new files, and retiring another disk moves that disk's files onto it. | pass | pass |
 | LargeFile | `LargeFile_GivenItExceedsTwoGiB_ThenItsLengthIsReportedInFull` | A file larger than 2 GiB reports its true length rather than a 32-bit wrapped one. | pass | pass |
 | LargeFile | `LargeFile_GivenReadsAroundTheThirtyTwoBitBoundaries_ThenEveryByteIsCorrect` | Reads on both sides of the 2 GiB and 4 GiB-relevant boundaries return the right bytes. | pass | pass |
@@ -117,7 +119,7 @@ Generated from run: [52902349072](https://github.com/Hawkynt/DriveBenderUtility/
 | MemberLoss | `Eject_GivenAFileStaysOpenAcrossTheReturn_ThenEveryAcknowledgedWriteIsOnEveryCopy` | Given AFile Stays Open Across The Return , then Every Acknowledged Write Is On Every Copy | pass | pass |
 | MemberLoss | `Eject_GivenAMemberIsAway_ThenWritesStillSucceedAndHealWhenItReturns` | Given AMember Is Away , then Writes Still Succeed And Heal , when It Returns | pass | pass |
 | MemberLoss | `Eject_GivenAMemberIsPulled_ThenExistingFilesStayReadableFromTheSurvivor` | Given AMember Is Pulled , then Existing Files Stay Readable From The Survivor | pass | pass |
-| MemberLoss | `Eject_GivenAMemberReturnsWhileIoIsInFlight_ThenNothingIsCorruptedOrStalled` | Given AMember Returns While Io Is In Flight , then Nothing Is Corrupted Or Stalled | pass | pass |
+| MemberLoss | `Eject_GivenAMemberReturnsWhileIoIsInFlight_ThenNothingIsCorruptedOrStalled` | Given AMember Returns While Io Is In Flight , then Nothing Is Corrupted Or Stalled | **FAIL** | pass |
 | MemberLoss | `Eject_GivenAMemberVanishesDuringAWrite_ThenTheDataThatWasAcknowledgedIsIntact` | Given AMember Vanishes During AWrite , then The Data That Was Acknowledged Is Intact | pass | pass |
 | MemberLoss | `Eject_GivenEveryMemberIsGone_ThenOperationsFailCleanlyInsteadOfHanging` | Given Every Member Is Gone , then Operations Fail Cleanly Instead Of Hanging | pass | pass |
 | MetadataFidelity | `Heal_GivenTheFileWasOnlyReadThroughTheMount_ThenItsLostCopyIsStillRebuilt` | A file that was only READ since the mount is still healed after its other copy is lost. | pass | pass |
@@ -258,7 +260,7 @@ Generated from run: [52902349072](https://github.com/Hawkynt/DriveBenderUtility/
 | Trash | `Trash_GivenAFileWasTrashed_ThenItsNameCanBeUsedAgainAtOnce` | A trashed file's name is free again immediately: creating a new file at the same path is not confused by the deleted one. | pass | pass |
 | Trash | `Trash_GivenItIsEnabled_ThenADeletedFilesBytesAreKeptIntact` | With the trash on, a deleted file leaves the pool but its bytes are kept, whole, on a member. | pass | pass |
 | Trash | `Trash_GivenItIsOff_ThenADeleteIsPermanent` | With the trash off — the default — a delete really is permanent and leaves nothing behind. | pass | pass |
-| UiFuzz | `Fuzz_GivenRandomClicksAndInputThroughTheSettings_ThenTheConnectionIsNeverLost` | Given Random Clicks And Input Through The Settings , then The Connection Is Never Lost | pass | pass |
+| UiFuzz | `Fuzz_GivenRandomClicksAndInputThroughTheSettings_ThenTheConnectionIsNeverLost` | Given Random Clicks And Input Through The Settings , then The Connection Is Never Lost | **FAIL** | pass |
 | WebUi | `Api_GivenTheDashboardFrame_ThenEveryMemberCarriesAResolvedState` | Given The Dashboard Frame , then Every Member Carries AResolved State | pass | pass |
 | WebUi | `Assets_GivenEveryStateTheDaemonCanReport_ThenTheShippedStylesheetPaintsIt` | Given Every State The Daemon Can Report , then The Shipped Stylesheet Paints It | pass | pass |
 | WebUi | `Dashboard_GivenSmartCannotBeRead_ThenStorageIsMarkedUnknownRatherThanFailing` | Given Smart Cannot Be Read , then Storage Is Marked Unknown Rather Than Failing | pass | pass |
