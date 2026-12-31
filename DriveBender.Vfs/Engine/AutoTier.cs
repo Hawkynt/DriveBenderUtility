@@ -67,6 +67,14 @@ public sealed class MeasuredVolumeIO(IVolumeIO inner, TimeProvider? time = null)
     }
   }
 
+  /// <summary>Bytes of file content read from the member since it was opened.</summary>
+  public long BytesRead => Interlocked.Read(ref this._bytesRead);
+
+  /// <summary>Bytes of file content written to the member since it was opened.</summary>
+  public long BytesWritten => Interlocked.Read(ref this._bytesWritten);
+
+  private long _bytesRead, _bytesWritten;
+
   private void _Record(int kind, double milliseconds) {
     lock (this._lock) {
       this._ewmaMs[kind] = this._samplesOf[kind] == 0 ? milliseconds : _ALPHA * milliseconds + (1 - _ALPHA) * this._ewmaMs[kind];
@@ -145,8 +153,16 @@ public sealed class MeasuredVolumeIO(IVolumeIO inner, TimeProvider? time = null)
     public override long Length => inner.Length;
     public override long Position { get => inner.Position; set => inner.Position = value; }
 
-    public override int Read(byte[] buffer, int offset, int count) => owner._Timed(_DATA, () => inner.Read(buffer, offset, count));
-    public override void Write(byte[] buffer, int offset, int count) => owner._Timed(_DATA, () => inner.Write(buffer, offset, count));
+    public override int Read(byte[] buffer, int offset, int count) {
+      var read = owner._Timed(_DATA, () => inner.Read(buffer, offset, count));
+      Interlocked.Add(ref owner._bytesRead, read);
+      return read;
+    }
+
+    public override void Write(byte[] buffer, int offset, int count) {
+      owner._Timed(_DATA, () => inner.Write(buffer, offset, count));
+      Interlocked.Add(ref owner._bytesWritten, count);
+    }
 
     // The span overloads must be forwarded too, not inherited. Stream's base versions serve a span
     // caller by renting an array, copying through it and returning it — so a wrapper that forwards
@@ -157,7 +173,9 @@ public sealed class MeasuredVolumeIO(IVolumeIO inner, TimeProvider? time = null)
       // the lambda that helper takes
       var clock = System.Diagnostics.Stopwatch.StartNew();
       try {
-        return inner.Read(buffer);
+        var read = inner.Read(buffer);
+        Interlocked.Add(ref owner._bytesRead, read);
+        return read;
       } finally {
         owner.RecordLatency(clock.Elapsed.TotalMilliseconds);
       }
@@ -167,6 +185,7 @@ public sealed class MeasuredVolumeIO(IVolumeIO inner, TimeProvider? time = null)
       var clock = System.Diagnostics.Stopwatch.StartNew();
       try {
         inner.Write(buffer);
+        Interlocked.Add(ref owner._bytesWritten, buffer.Length);
       } finally {
         owner.RecordLatency(clock.Elapsed.TotalMilliseconds);
       }

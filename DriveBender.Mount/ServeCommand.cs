@@ -4,6 +4,7 @@ using System.Text;
 using System.Text.Json;
 using DivisonM.Backends;
 using DivisonM.Vfs;
+using DivisonM.Vfs.History;
 
 namespace DivisonM.Mount;
 
@@ -200,6 +201,9 @@ internal sealed class ServeCommand(
           break;
         case "/api/pool/duplication" when request.HttpMethod == "POST":
           this._WriteJson(context, this._SetDuplication(request));
+          break;
+        case "/api/pool/history" when request.HttpMethod == "GET":
+          this._WriteRawJson(context, JsonSerializer.Serialize(this._History(request), _Json)); // reading changes nothing: no new drive walk
           break;
         case "/api/pool/config" when request.HttpMethod == "GET":
           this._WriteJson(context, this._GetConfig(request));
@@ -1055,6 +1059,23 @@ internal sealed class ServeCommand(
 
     settings.SetConfig(pool.Manifest, body.Json);
     return this._ApplyLive(pool);
+  });
+
+  /// <summary>What the pool measured over a period (FR-HISTORY); read from the files, whether or not it is mounted.</summary>
+  private object _History(HttpListenerRequest request) => _Guard(() => {
+    var pool = this._Discover(this._RequirePool(request));
+    var query = HistoryRequest.Parse(request.QueryString, DateTimeOffset.UtcNow);
+    var answer = HistoryReader.Read(PoolHistory.DirectoryOf(host.ConfigRoot, pool.PoolId), query);
+    return new {
+      from = query.From,
+      to = query.To,
+      stepSeconds = answer.Step,
+      series = answer.Series.Where(s => Enum.IsDefined(s.Metric)).Select(s => new {
+        member = s.Subject == HistoryFrame.Pool ? (Guid?)null : s.Subject,
+        metric = JsonNamingPolicy.CamelCase.ConvertName(s.Metric.ToString()),
+        points = s.Points.Select(p => new double[] { p.Time, p.Mean, p.Lowest, p.Highest }).ToArray(),
+      }).ToArray(),
+    };
   });
 
   private sealed record MountTargetBody(string? Target);

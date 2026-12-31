@@ -989,6 +989,58 @@ finds silent **bit-rot** and safely reconciles **out-of-band (OOB) changes**.
   everything) rather than guessing; it never deletes or overwrites the only
   remaining copy of any content.
 
+### 6.16 Measurement history (CMP-HIST)
+`FR-HISTORY` (Must): what a mounted pool measures is kept on disk, so that a trend, a comparison or
+the night before a failure can be looked at afterwards.
+
+**What is measured.** A *reading* is one value of one *metric* for one *subject*: the pool or one of
+its members. A *frame* holds the readings of one moment.
+
+| Subject | Metrics |
+| --- | --- |
+| pool | read and write rate, cache hits and misses per second, files waiting to be written, free and total space |
+| member | read and write rate, response time, free and total space, reachable (1 or 0), temperature, wear used, spare left, reallocated and pending sectors, media errors |
+
+A value that is not known is left out, never written as 0: the space of an unreachable member or of a
+remote that reports none, the response time of a member nobody used since the last frame, and SMART
+values a device does not report. Hits and misses are kept rather than the hit rate, because a rate of
+rates cannot be averaged.
+
+**Levels.** Each level keeps at least its span of *mounted* time and then drops its oldest part:
+
+| Level | One frame per | Kept | Limit per pool |
+| --- | --- | --- | --- |
+| `5s` | 5 seconds | 3 days | 96 MiB |
+| `1m` | minute | 30 days | 128 MiB |
+| `1h` | hour | 5 years | 128 MiB |
+
+The limits are hard; a pool with so many members that it reaches one keeps a shorter span. A condensed
+frame has the mean, the lowest and the highest value, so a short peak is still there after years.
+
+**Files** (`SAFE-HISTORY`, Must). `<config root>/history/<pool id>/<number>.<level>.hist`, a ring of
+append-only segments; the oldest segment is deleted when a new one starts.
+
+- The mounting process is the only writer (it holds the pool's mount lock); the daemon only reads.
+- Every frame carries its length and a checksum. After a crash or a power cut the torn end is cut off;
+  a damaged frame costs that frame, not the rest of its segment.
+- A killed process loses at most the frame under way. A power cut loses at most the last minute.
+- The minute and hour under way are not lost with the process: they are rebuilt from the finer level.
+- Retention counts segments, not dates, so a wrong clock never deletes the history. When the clock goes
+  back a new segment starts.
+- A history that cannot be written (disk full, no permission) is reported once in the log and retried;
+  it never fails or delays file I/O.
+- While a member hangs the statistics of its pool stand still (NFR-UI-STEADY), and so does its history: a
+  gap, not a repeated value.
+- Forgetting a pool keeps its history, since the pool can be recovered; deleting or purging removes it.
+
+**Reading.** `GET /api/pool/history?pool=&from=&to=&points=&metric=&member=` answers from any level, for a
+mounted or unmounted pool. `from`/`to` are Unix seconds or ISO 8601 (default: the last 24 hours),
+`points` is the most points per series (default 600, at most 5000), `metric` a comma-separated list, and
+`member` a member id or `pool`. The answer names its `stepSeconds`; each point is
+`[unix seconds, mean, lowest, highest]`. A distance of more than two steps between points means that
+nothing was measured there. The coarsest level that is fine enough is used, continued by coarser levels
+where it does not reach back far enough and by finer ones for the period not condensed yet.
+
 ---
 
 ## 7. Functional requirements — filesystem semantics
@@ -1193,6 +1245,7 @@ compatibility) so a future field isn't dropped by an older GUI.
 | NFR-UI-LIVE | Should | Dashboard metrics update at ≥ 1 Hz with negligible engine overhead (< 1% CPU). |
 | NFR-UI-STEADY | Must | One drive, share or remote that stops answering costs the dashboard that member only: frames keep coming at 1 Hz, the member is shown as not answering with the time it was last seen and its last known space, and every other pool stays manageable. A call that is not back within its limit (3 s for a drive, 10 s for a remote) counts as no answer, and the drive is not asked again until that call returns. What stands still says so: statistics older than 5 s carry their age, and the live indicator reports a connection that has brought no frame for 5 s. |
 | NFR-UI-APPLY | Must | Saving a setting never waits for a drive walk and never interrupts the live connection: the new value is in the next frame, and a mounted pool keeps publishing its metrics while it applies the change. A manifest copy that could not be written to a silent member is reconciled at the next mount (SAFE-MANIFEST); "no answer" is never taken for "no marker". |
+| NFR-HISTORY | Must | Keeping the history of a pool costs < 1% CPU and at most 352 MiB on disk (about 70 MB for four members), and never delays file I/O (§6.16). |
 
 ---
 

@@ -913,8 +913,11 @@ The management daemon `dbmount serve` hosts a **dependency-free animated web
 dashboard** (127.0.0.1, per-session token): live capacity donuts, cache-hit and
 dirty meters, a hit-rate sparkline, a RAM→fast→capacity **tier topology with
 animated flow lines**, per-member health tiles, and health/fix/restore actions,
-fed at 1 Hz over Server-Sent Events. `DriveBender.App` is the cross-platform
-desktop shell that hosts that same page in a native WebView.
+fed at 1 Hz over Server-Sent Events. What a mounted pool measures is also kept
+below the config root (every 5 s for 3 days, per minute for 30 days, per hour for
+5 years, at most 352 MiB per pool) and answered by `GET /api/pool/history`.
+`DriveBender.App` is the cross-platform desktop shell that hosts that same page
+in a native WebView.
 
 ### 🧪 DriveBender.Vfs.Tests *(net11.0)*
 Headless engine suite: the whole VFS engine runs against in-memory fakes

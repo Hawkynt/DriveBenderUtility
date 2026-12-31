@@ -308,6 +308,12 @@ public sealed class PoolLifecycle(IHostEnvironment host, ManifestStore store) {
     }
 
     store.DeleteRegistryEntry(manifest.PoolId);
+    try {
+      host.DeleteDirectory(History.PoolHistory.DirectoryOf(host.ConfigRoot, manifest.PoolId), recursive: true);
+    } catch (Exception e) when (e is IOException or UnauthorizedAccessException) {
+      DriveBender.Logger($"[Warning]the history of pool '{manifest.Name}' could not be deleted: {e.Message}");
+    }
+
     DriveBender.Logger($"{(purgeData ? "Purged" : "Deleted")} pool '{manifest.Name}' ({manifest.PoolId}){(purgeData ? " — data wiped" : " — data preserved")}");
   }
 
