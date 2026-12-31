@@ -282,7 +282,7 @@ public class PoolHistoryTests {
   public void Append_GivenAFourMemberPool_ThenSizeAndTimeStayWithinTheRequirement() {
     var members = Enumerable.Range(0, 4).Select(_ => Guid.NewGuid()).ToArray();
     var random = new Random(1);
-    HistoryMetric[] moving = [HistoryMetric.ReadRate, HistoryMetric.WriteRate, HistoryMetric.LatencyMs, HistoryMetric.BytesFree];
+    HistoryMetric[] moving = [HistoryMetric.ReadRate, HistoryMetric.WriteRate, HistoryMetric.LatencyMs, HistoryMetric.BytesFree, HistoryMetric.Operations];
     HistoryMetric[] still = [HistoryMetric.BytesTotal, HistoryMetric.Online, HistoryMetric.Temperature, HistoryMetric.ReallocatedSectors, HistoryMetric.PendingSectors];
     var history = new PoolHistory(this._directory);
     const int frames = 4320; // one whole segment, six hours; the levels are extrapolated from it

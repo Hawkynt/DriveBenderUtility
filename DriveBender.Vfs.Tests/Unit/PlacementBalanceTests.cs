@@ -22,14 +22,6 @@ public class PlacementBalanceTests {
   private FakeVolumeIO _v1 = null!;
   private FakeVolumeIO _v2 = null!;
 
-  /// <summary>A clock the test moves by hand, so "a while ago" is exact rather than slept for.</summary>
-  private sealed class ManualTime : TimeProvider {
-    private long _ticks = TimeSpan.TicksPerDay;
-    public override long TimestampFrequency => TimeSpan.TicksPerSecond;
-    public override long GetTimestamp() => Interlocked.Read(ref this._ticks);
-    public void Advance(TimeSpan by) => Interlocked.Add(ref this._ticks, by.Ticks);
-  }
-
   [SetUp]
   public void SetUp() {
     this._v1 = new(Guid.NewGuid(), "v1", "PHYS-1", capacity: 16L << 20);
@@ -60,8 +52,11 @@ public class PlacementBalanceTests {
     // Fractions of a millisecond are noise: whichever member happened to see a cold first call reads
     // a quarter of a millisecond slower than the other. Ranked strictly, that decided every file —
     // 20 / 0 — and free space, which is meant to spread an idle pool, never got a turn.
-    var one = new MeasuredVolumeIO(this._v1);
-    var two = new MeasuredVolumeIO(this._v2);
+    // The clock stands still: on the machine's own, one hiccup of a busy CI runner made a member
+    // slow for the whole test (3 / 17), which is a different case than the one tested here.
+    var time = new ManualTime();
+    var one = new MeasuredVolumeIO(this._v1, time);
+    var two = new MeasuredVolumeIO(this._v2, time);
     one.RecordLatency(0.25);
     two.RecordLatency(0.003);
 

@@ -998,8 +998,8 @@ its members. A *frame* holds the readings of one moment.
 
 | Subject | Metrics |
 | --- | --- |
-| pool | read and write rate, cache hits and misses per second, files waiting to be written, free and total space |
-| member | read and write rate, response time, free and total space, reachable (1 or 0), temperature, wear used, spare left, reallocated and pending sectors, media errors |
+| pool | read and write rate, operations per second (the sum of its members'), cache hits and misses per second, files waiting to be written, free and total space |
+| member | read and write rate, operations per second (reads, writes, flushes and changes of names), response time, free and total space, reachable (1 or 0), temperature, wear used, spare left, reallocated and pending sectors, media errors |
 
 A value that is not known is left out, never written as 0: the space of an unreachable member or of a
 remote that reports none, the response time of a member nobody used since the last frame, and SMART

@@ -29,6 +29,7 @@ public sealed class MeasurementSampler {
     Value(pool, HistoryMetric.DirtyFiles, now.DirtyFiles);
     Space(pool, now.BytesFree, now.BytesTotal);
 
+    double? operations = null;
     foreach (var member in now.MemberSpace) {
       var id = member.MemberId;
       Value(id, HistoryMetric.Online, member.Online ? 1 : 0);
@@ -43,9 +44,13 @@ public sealed class MeasurementSampler {
       }
 
       // the average moves only when the member is used; repeating it would draw a line nobody measured
-      if (now.MemberLatencies.FirstOrDefault(l => l.MemberId == id) is { Samples: > 0 } latency
-          && latency.Samples != last?.MemberLatencies.FirstOrDefault(l => l.MemberId == id)?.Samples)
-        Value(id, HistoryMetric.LatencyMs, latency.AvgMs);
+      if (now.MemberLatencies.FirstOrDefault(l => l.MemberId == id) is { } latency) {
+        var before = last?.MemberLatencies.FirstOrDefault(l => l.MemberId == id)?.Samples;
+        if (Rate(id, HistoryMetric.Operations, latency.Samples, before) is { } rate)
+          operations = (operations ?? 0) + rate;
+        if (latency.Samples > 0 && latency.Samples != before)
+          Value(id, HistoryMetric.LatencyMs, latency.AvgMs);
+      }
 
       if (now.MemberHealth.FirstOrDefault(h => h.MemberId == id) is not { } health)
         continue;
@@ -58,6 +63,7 @@ public sealed class MeasurementSampler {
       Value(id, HistoryMetric.MediaErrors, health.MediaErrors);
     }
 
+    Value(pool, HistoryMetric.Operations, operations);
     return new(new DateTimeOffset(utc).ToUnixTimeSeconds(), 1, readings);
 
     void Value(Guid subject, HistoryMetric metric, double? value) {
@@ -73,9 +79,13 @@ public sealed class MeasurementSampler {
       Value(subject, HistoryMetric.BytesTotal, total);
     }
 
-    void Rate(Guid subject, HistoryMetric metric, long counter, long? before) {
-      if (before is { } start)
-        Value(subject, metric, (counter >= start ? counter - start : counter) / seconds); // smaller: it started over
+    double? Rate(Guid subject, HistoryMetric metric, long counter, long? before) {
+      if (before is not { } start)
+        return null;
+
+      var rate = (counter >= start ? counter - start : counter) / seconds; // smaller: it started over
+      Value(subject, metric, rate);
+      return rate;
     }
   }
 }

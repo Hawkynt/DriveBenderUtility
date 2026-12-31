@@ -16,6 +16,32 @@ namespace DivisonM.Vfs.Tests.Unit;
 [Category("Unit")]
 public class MeasuredVolumeIOTests {
 
+  [TestCase(false, TestName = "MeasuredVolumeIO_GivenAClock_WhenAnArrayIsWritten_ThenItTakesWhatThatClockSays")]
+  [TestCase(true, TestName = "MeasuredVolumeIO_GivenAClock_WhenASpanIsWritten_ThenItTakesWhatThatClockSays")]
+  [Category("EdgeCase")]
+  public void MeasuredVolumeIO_GivenAClock_ThenAWriteTakesWhatThatClockSays(bool span) {
+    // Opening takes no time on this clock and every write 7 ms, so the mean of the two kinds is
+    // 3.5 ms exactly. Any other value was measured on the machine's own clock.
+    var time = new ManualTime();
+    var fake = new FakeVolumeIO(Guid.NewGuid(), "v", "PHYS-1") {
+      Delay = op => {
+        if (op is VolumeOp.Write)
+          time.Advance(TimeSpan.FromMilliseconds(7));
+      }
+    };
+    var measured = new MeasuredVolumeIO(fake, time);
+    var buffer = new byte[3];
+
+    using (var stream = measured.OpenWrite("f.bin", false, true))
+      if (span)
+        stream.Write(buffer.AsSpan());
+      else
+        stream.Write(buffer, 0, buffer.Length);
+
+    measured.AverageLatencyMs.Should().BeApproximately(3.5, 1e-9);
+
+  }
+
   [Test]
   [Category("HappyPath")]
   public void MeasuredVolumeIO_GivenStreamTraffic_WhenObserved_ThenLatencyEwmaFills() {

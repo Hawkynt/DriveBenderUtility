@@ -109,6 +109,27 @@ public class WebUiEndToEndTests {
   }
 
   [Test]
+  [Category("Exception")]
+  public async Task Settings_GivenJsonNestedTooDeeply_WhenSaved_ThenTheDialogSaysSoAndStaysOpen() {
+    // The browser parses deeper nesting than it can write back, so the save died in the script: no
+    // message, and a button that did nothing. Found by the UI fuzzer, seed 2313779.
+    var (page, errors) = await this._OpenDashboardAsync();
+    var card = page.Locator("#pools .card", new() { HasTextString = this._poolName }).First;
+    await card.WaitForAsync(new() { Timeout = 30_000, State = WaitForSelectorState.Visible });
+    await card.GetByRole(AriaRole.Button, new() { Name = "Settings" }).First.ClickAsync();
+
+    var dialog = page.Locator("#modal-root .modal").Last;
+    await dialog.Locator("details summary", new() { HasTextString = "Advanced" }).ClickAsync();
+    const int depth = 200_000;
+    await dialog.Locator("textarea.cfg").FillAsync(new string('[', depth) + new string(']', depth));
+    await dialog.GetByRole(AriaRole.Button, new() { Name = "Save settings" }).ClickAsync();
+
+    await Assertions.Expect(dialog.Locator(".err")).ToContainTextAsync("Settings were rejected", new() { Timeout = 10_000 });
+    errors.Should().BeEmpty("a document nobody can use is an answer to the user, not a script error");
+    await page.CloseAsync();
+  }
+
+  [Test]
   [Category("EdgeCase")]
   public void Assets_GivenEveryStateTheDaemonCanReport_ThenTheShippedStylesheetPaintsIt() {
     // The daemon decides the state and the stylesheet gives it a colour, and nothing connects the

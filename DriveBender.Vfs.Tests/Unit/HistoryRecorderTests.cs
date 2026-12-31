@@ -86,6 +86,26 @@ public class HistoryRecorderTests {
   }
 
   [Test]
+  [Category("HappyPath")]
+  public void Sample_GivenOperationsOnTwoMembers_ThenEachHasItsRateAndThePoolTheirSum() {
+    var other = Guid.NewGuid();
+    MetricsSnapshot Used(long disk, long second) => _Snapshot() with {
+      MemberLatencies = [new(_DISK, 2.5, disk), new(other, 1, second)],
+      MemberSpace = [new(_DISK, true, 300, 1000), new(other, true, 300, 1000)],
+    };
+    var sampler = new MeasurementSampler();
+    var first = sampler.Sample(Used(100, 7), _NOW, TimeSpan.Zero);
+    _Value(first, HistoryMetric.Operations, _DISK).Should().BeNull("one reading of a counter is no rate");
+    _Value(first, HistoryMetric.Operations).Should().BeNull();
+
+    var frame = sampler.Sample(Used(150, 7), _NOW.AddSeconds(5), TimeSpan.FromSeconds(5));
+
+    _Value(frame, HistoryMetric.Operations, _DISK).Should().Be(10);
+    _Value(frame, HistoryMetric.Operations, other).Should().Be(0, "a member nobody used did nothing, which is known");
+    _Value(frame, HistoryMetric.Operations).Should().Be(10);
+  }
+
+  [Test]
   [Category("EdgeCase")]
   public void Sample_GivenAMemberNobodyUsed_ThenItsOldResponseTimeIsNotRepeated() {
     var sampler = new MeasurementSampler();

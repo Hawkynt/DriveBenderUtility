@@ -2953,3 +2953,24 @@ found.
 
 **Not covered.** Mounting a pool still waits for its members, so a mount started while one hangs does not
 come up until it answers.
+
+### Resolved (found by CI on Windows): saving deeply nested JSON in the settings did nothing
+
+The UI fuzzer (seed 2313779) typed ten thousand nested arrays into the advanced editor and pressed Save.
+The browser reads such a document but overflows its stack writing it back, so the script died: no message,
+and a dialog that did not react. The editor now sends the text as typed, once it is known to be JSON, and
+the daemon's answer (at most 64 levels) appears in the dialog. `Settings_GivenJsonNestedTooDeeply` fails
+on the old page with the Chromium that CI uses; newer ones no longer overflow.
+
+### Resolved (found by CI on Windows): the test for placement on identical disks depended on the machine
+
+`MeasuredVolumeIO` took a clock but timed its operations on the machine's own. One hiccup of a busy runner
+made a member slow for the second a measurement counts, longer than the whole test: 3 / 17. A 20 ms pause
+put into one flush reproduced it (2 / 18). Operations are timed on the clock that was passed in, and the
+test uses one that stands still. How a pool in use places files has not changed.
+
+### Open (seen once by CI on Windows): a copy on a returned disk did not converge within two minutes
+
+`Eject_GivenAMemberReturnsWhileIoIsInFlight` failed once on commit `cb32a07`, which has the repair of the
+stale copy above: the copy of `churn3.bin` on the returned member still differed from the file after two
+minutes. It passed in the CI runs after that and on Linux; the cause is not known.

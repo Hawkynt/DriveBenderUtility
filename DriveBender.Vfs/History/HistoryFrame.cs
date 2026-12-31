@@ -17,6 +17,7 @@ public enum HistoryMetric : byte {
   ReallocatedSectors = 13,
   PendingSectors = 14,
   MediaErrors = 15,
+  Operations = 16,
 }
 
 /// <summary>One value of one metric for one subject (a member, or <see cref="HistoryFrame.Pool"/>); condensed ones keep their extremes.</summary>
