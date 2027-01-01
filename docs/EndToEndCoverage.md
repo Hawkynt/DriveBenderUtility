@@ -7,12 +7,16 @@ real filesystem driver and a real browser.
 `.trx` results of the Windows and Linux CI jobs. Do not edit it by hand — a hand-kept matrix
 drifts the moment a test is added or starts failing, and then quietly misleads.
 
-Generated from run: [53023015723](https://github.com/Hawkynt/DriveBenderUtility/actions/runs/53023015723).
+Generated from run: [53095422113](https://github.com/Hawkynt/DriveBenderUtility/actions/runs/53095422113).
 
-260 scenarios — 239 passing on at least one target, 0 failing.
+265 scenarios — 244 passing on at least one target, 0 failing.
 
 | Area | Scenario | What it covers | Windows | Linux |
 | --- | --- | --- | :---: | :---: |
+| Alarms | `Alarm_GivenAMemberDropsOut_ThenItIsRaisedAcknowledgedKeptAcrossRestartsAndEnded` | A member drops out: a warning that can be acknowledged, and an entry in the log. Both are as they were after the pool and the dashboard are started again, and the alarm ends when the member is back. | pass | pass |
+| Alarms | `Alarm_GivenTheMountIsKilled_ThenItIsCriticalUntilThePoolIsMountedAgain` | The process of a mounted pool is killed: a critical alarm although nobody is left to judge the pool, ended by the next mount. | pass | pass |
+| Alarms | `Changes_GivenAPasswordInAnAddress_ThenItIsInNoFileOfTheLogAndNotInTheExport` | A share is added with the password in its address: neither the log, the alarms, the export nor the answers of the dashboard's log hold it. | pass | pass |
+| Alarms | `Changes_GivenASettingIsSaved_ThenOldAndNewValueAreLoggedAndExported` | A setting is changed in the dashboard: old and new value are in the log and in the export. | pass | pass |
 | BackgroundRace | `Delete_WhileACopyIsStillInFlight_ThenTheFileDoesNotComeBack` | A file deleted while the pool is still copying it stays deleted, rather than reappearing when the copy lands. | pass | pass |
 | BackgroundRace | `Overwrite_WhileTheHealerIsCopyingTheOldContent_ThenBothCopiesEndOnTheNewOne` | A file overwritten while the healer is copying the OLD content to a returning member ends with both copies on the NEW content. | pass | pass |
 | BackgroundRace | `Read_GivenAReturnedMemberLostItsCopies_ThenEveryFileIsStillServedFromTheSurvivor` | A member returns having lost its copies: every file is still readable at once from the surviving copy, without waiting for the heal. | pass | pass |
@@ -263,6 +267,7 @@ Generated from run: [53023015723](https://github.com/Hawkynt/DriveBenderUtility/
 | Trash | `Trash_GivenItIsEnabled_ThenADeletedFilesBytesAreKeptIntact` | With the trash on, a deleted file leaves the pool but its bytes are kept, whole, on a member. | pass | pass |
 | Trash | `Trash_GivenItIsOff_ThenADeleteIsPermanent` | With the trash off — the default — a delete really is permanent and leaves nothing behind. | pass | pass |
 | UiFuzz | `Fuzz_GivenRandomClicksAndInputThroughTheSettings_ThenTheConnectionIsNeverLost` | Given Random Clicks And Input Through The Settings , then The Connection Is Never Lost | pass | pass |
+| WebUi | `Alarms_GivenAnOpenOne_WhenAcknowledgedByKeyboard_ThenTheHeaderIsQuietAndTheLogCanBeFilteredAndExported` | Given An Open One , when Acknowledged By Keyboard , then The Header Is Quiet And The Log Can Be Filtered And Exported | pass | pass |
 | WebUi | `Api_GivenTheDashboardFrame_ThenEveryMemberCarriesAResolvedState` | Given The Dashboard Frame , then Every Member Carries AResolved State | pass | pass |
 | WebUi | `Assets_GivenEveryStateTheDaemonCanReport_ThenTheShippedStylesheetPaintsIt` | Given Every State The Daemon Can Report , then The Shipped Stylesheet Paints It | pass | pass |
 | WebUi | `Dashboard_GivenSmartCannotBeRead_ThenStorageIsMarkedUnknownRatherThanFailing` | Given Smart Cannot Be Read , then Storage Is Marked Unknown Rather Than Failing | pass | pass |
