@@ -434,10 +434,47 @@ public sealed class LocalVolumeIO(Guid memberId, string displayName, string root
       if (now - this._onlineProbedTicks < _ONLINE_TTL_MS)
         return this._onlineCached;
 
-      this._onlineCached = Directory.Exists(this._rootPath);
+      this._onlineCached = this._IsPresent();
       this._onlineProbedTicks = now;
       return this._onlineCached;
     }
+  }
+
+  private readonly string _markerPath = ManifestStore.MarkerPathFor(System.IO.Path.GetFullPath(rootPath));
+  private volatile bool _markerSeen;
+
+  /// <summary>
+  /// Whether the disk itself is there, not merely a folder at its path: an unmounted disk leaves its
+  /// mount point behind. A member whose marker was seen once is there only together with it. Taken
+  /// for a return, such a folder clears what the disk is known to have missed, and when the real one
+  /// is back nobody notices: its old copies pass for current ones.
+  /// </summary>
+  private bool _IsPresent() {
+    if (File.Exists(this._markerPath))
+      return this._markerSeen = true;
+
+    return !this._markerSeen && Directory.Exists(this._rootPath);
+  }
+
+  /// <summary>
+  /// Creates a folder on the member, never the member itself: <see cref="Directory.CreateDirectory(string)"/>
+  /// makes every missing parent, and with the disk away that put a folder where the disk belongs.
+  /// </summary>
+  private void _CreateFolder(string folder, bool durably = false) {
+    // an existing subfolder proves the disk; the root may be what an unmounted disk left behind
+    if (folder.Length > this._rootPath.Length && Directory.Exists(folder))
+      return;
+
+    if (!this._IsPresent()) {
+      this._onlineCached = false; // known now, no need to wait for the next probe
+      this._onlineProbedTicks = Environment.TickCount64;
+      throw this._Offline();
+    }
+
+    if (durably)
+      this._EnsureFolderDurably(folder);
+    else
+      Directory.CreateDirectory(folder);
   }
 
   private bool? _caseSensitive;
@@ -482,10 +519,23 @@ public sealed class LocalVolumeIO(Guid memberId, string displayName, string root
     // only where the host filesystem actually has a mode to keep; claiming it on Windows would make
     // the engine carry a permission it cannot store and report one it never set
     | (OperatingSystem.IsLinux() || OperatingSystem.IsMacOS() ? BackendCaps.Permissions : BackendCaps.None)
-    | this._spaceCaps.Value;
+    | this._SpaceCaps;
 
   /// <summary>Hard links, block cloning and sparse ranges — what the filesystem here supports, found once (docs/SpaceSavings.md).</summary>
-  private readonly Lazy<BackendCaps> _spaceCaps = new(() => SpaceNative.CapabilitiesOf(rootPath, Path.Combine(rootPath, PoolPaths.UtilityFolderName, "probe")));
+  private BackendCaps _SpaceCaps {
+    get {
+      if (this._spaceCaps is { } known)
+        return (BackendCaps)known;
+      if (!this._IsPresent())
+        return BackendCaps.None; // asked again once the disk is there: the probe writes to it
+
+      var caps = SpaceNative.CapabilitiesOf(rootPath, Path.Combine(rootPath, PoolPaths.UtilityFolderName, "probe"));
+      this._spaceCaps = caps;
+      return caps;
+    }
+  }
+
+  private object? _spaceCaps; // boxed, so it is published whole
 
   public int LinkCount(string relativePath, bool shadow)
     => (this.Caps & BackendCaps.HardLinks) == 0 ? 1 : this._Guard(() => SpaceNative.LinkCount(this._Resolve(relativePath, shadow)));
@@ -497,7 +547,7 @@ public sealed class LocalVolumeIO(Guid memberId, string displayName, string root
     return this._Guard(() => {
       var existing = this._Resolve(existingRelative, existingShadow);
       var target = this._Resolve(newRelative, newShadow);
-      Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+      this._CreateFolder(Path.GetDirectoryName(target)!);
 
       // The new name IS the existing file. A handle this member keeps pooled on the existing name
       // lacks delete sharing, and on Windows renaming ANY name of a file needs delete access to the
@@ -514,7 +564,7 @@ public sealed class LocalVolumeIO(Guid memberId, string displayName, string root
 
     return this._Guard(() => {
       var target = this._Resolve(targetRelative, targetShadow);
-      Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+      this._CreateFolder(Path.GetDirectoryName(target)!);
       return SpaceNative.TryClone(this._Resolve(sourceRelative, sourceShadow), target);
     });
   }
@@ -687,7 +737,7 @@ public sealed class LocalVolumeIO(Guid memberId, string displayName, string root
     return this._Guard(() => {
       var path = this._Resolve(relativePath, shadow);
       if (create)
-        Directory.CreateDirectory(System.IO.Path.GetDirectoryName(path)!);
+        this._CreateFolder(System.IO.Path.GetDirectoryName(path)!);
 
       // pooled WRITE_THROUGH handle: positional writes are each a durability barrier (DurableFlush cap)
       return (Stream)new PooledStream(this._pool.Rent(path, writable: true, create), writable: true);
@@ -720,7 +770,7 @@ public sealed class LocalVolumeIO(Guid memberId, string displayName, string root
   });
 
   public void EnsureFolder(string relativeFolder, bool shadow) => this._Guard(() => {
-    Directory.CreateDirectory(this._ResolveFolder(relativeFolder, shadow));
+    this._CreateFolder(this._ResolveFolder(relativeFolder, shadow));
   });
 
   public void DeleteFolder(string relativeFolder, bool shadow) => this._Guard(() => {
@@ -740,7 +790,7 @@ public sealed class LocalVolumeIO(Guid memberId, string displayName, string root
       throw new PoolFsException(PoolFsError.Exists, $"Target already exists: {toRelativeFolder}");
 
     var toParent = System.IO.Path.GetDirectoryName(toPath)!;
-    this._EnsureFolderDurably(toParent);
+    this._CreateFolder(toParent, durably: true);
     this._pool.InvalidatePrefix(fromPath + System.IO.Path.DirectorySeparatorChar); // pooled keys move with the subtree
     if (OperatingSystem.IsWindows()) {
       NativeMethods.MoveWriteThrough(fromPath, toPath); // MoveFileEx moves folders too, durably
@@ -788,7 +838,7 @@ public sealed class LocalVolumeIO(Guid memberId, string displayName, string root
     var tempFolder = System.IO.Path.GetDirectoryName(tempPath)!;
     var sameFolder = string.Equals(finalFolder, tempFolder, StringComparison.OrdinalIgnoreCase);
     if (!sameFolder)
-      this._EnsureFolderDurably(finalFolder);
+      this._CreateFolder(finalFolder, durably: true);
 
     this._pool.Invalidate(tempPath);
     this._pool.Invalidate(finalPath);

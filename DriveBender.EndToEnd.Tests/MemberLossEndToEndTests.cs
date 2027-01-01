@@ -91,6 +91,34 @@ public class MemberLossEndToEndTests {
 
   [Test]
   [Category("EdgeCase")]
+  [Description("A disk comes back wiped, without its marker: nothing is written to the folder while the pool stays mounted, and a remount takes it in again and heals it.")]
+  public void Eject_GivenTheMemberReturnsWithoutItsMarker_ThenItStaysAwayUntilTheRemountHealsIt() {
+    using var pool = _DuplicatedPool();
+    var content = _Payload(32 * 1024, 11);
+    File.WriteAllBytes(pool.PathTo("wiped.bin"), content);
+    pool.WaitForPhysicalCopies("wiped.bin", atLeast: 2, TimeSpan.FromMinutes(2)).Should().HaveCount(2);
+
+    pool.Eject(1);
+    var storage = pool.StoragePaths[1];
+    foreach (var entry in new DirectoryInfo(storage).EnumerateFileSystemInfos())
+      if (entry is DirectoryInfo folder)
+        folder.Delete(true);
+      else
+        entry.Delete();
+
+    pool.Restore(1);
+    MountedPool.WaitUntil(() => Directory.EnumerateFileSystemEntries(storage).Any(), TimeSpan.FromSeconds(10))
+      .Should().BeFalse($"an empty folder may be the mount point of a disk that is away.{Environment.NewLine}{pool.DescribeMembers()}");
+    File.ReadAllBytes(pool.PathTo("wiped.bin")).Should().Equal(content);
+
+    pool.Remount();
+    pool.WaitForPhysicalCopies("wiped.bin", atLeast: 2, TimeSpan.FromMinutes(2)).Should().HaveCount(2,
+      $"the remount takes the wiped disk in again.{Environment.NewLine}{pool.DescribeMembers()}{Environment.NewLine}{pool.MountLog}")
+      .And.AllSatisfy(copy => copy.content.Should().Equal(content));
+  }
+
+  [Test]
+  [Category("EdgeCase")]
   public void Eject_GivenAFileIsDeletedWhileAMemberIsAway_ThenItDoesNotResurrectOnItsReturn() {
     using var pool = _DuplicatedPool();
     var content = _Payload(8 * 1024, 4);
