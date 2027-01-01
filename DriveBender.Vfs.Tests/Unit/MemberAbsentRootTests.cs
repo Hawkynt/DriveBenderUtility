@@ -50,6 +50,9 @@ public class MemberAbsentRootTests {
 
   private static void _OutlastTheProbeCache() => Thread.Sleep(1200);
 
+  /// <summary>Files read or written stay open for 3 s, and Windows moves no folder with an open file in it.</summary>
+  private static void _OutlastTheOpenHandles() => Thread.Sleep(3200);
+
   private static void _Overwrite(PoolFileSystem fs, string path, byte[] content) {
     var handle = fs.Open(path, AccessMode.ReadWrite, ShareMode.None);
     fs.SetLength(handle, 0);
@@ -89,7 +92,7 @@ public class MemberAbsentRootTests {
     this._Copies("old.bin").Should().HaveCount(2, "the file exists twice to begin with");
 
     // the disk goes while the last answer to "is it there?" is still believed, and a file is created
-    _OutlastTheProbeCache();
+    _OutlastTheOpenHandles();
     this._volumes[1].IsOnline.Should().BeTrue();
     this._Unplug();
     var created = fs.Create("new.bin", NodeKind.File, CreateFlags.None);
