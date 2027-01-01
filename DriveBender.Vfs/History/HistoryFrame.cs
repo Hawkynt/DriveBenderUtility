@@ -46,7 +46,8 @@ public enum HistoryMetric : byte {
 }
 
 /// <summary>One value of one metric for one subject (a member, or <see cref="HistoryFrame.Pool"/>); condensed ones keep their extremes.</summary>
-public readonly record struct Reading(Guid Subject, HistoryMetric Metric, float Mean, float Lowest, float Highest) {
+/// <param name="Samples">In how many measurements of its frame it was; 0 when it was in all of them.</param>
+public readonly record struct Reading(Guid Subject, HistoryMetric Metric, float Mean, float Lowest, float Highest, int Samples = 0) {
   public static Reading Of(Guid subject, HistoryMetric metric, double value) => new(subject, metric, (float)value, (float)value, (float)value);
 }
 

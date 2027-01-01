@@ -970,7 +970,8 @@ is an answer of its own: it is never shown as zero, as good or as empty.
 - **`FR-UI-TREND`** A disk gets worse when, between the first and the last reading of the last 30 days, its reallocated sectors, pending
   sectors or media errors have grown; when its spare has shrunk; when its temperature averaged over the
   last week is 5 °C or more above that of the four weeks before; or when its median response time has
-  risen by two classes or more over the same periods, with at least 1000 operations in each. The temperature needs a day of readings in the last week
+  risen by two classes or more over the same periods, with at least 1000 operations counted in each (an hour in which the
+  disk was measured for a minute has those of that minute). The temperature needs a day of readings in the last week
   and a week of them in the four before. Wear is answered with the date on which it reaches 100% at the
   pace of the last 90 days, given at least 14 days of it. A disk that is not connected or whose values
   cannot be read is "not known", with the reason; that it got worse stays said.
@@ -1028,7 +1029,7 @@ is an answer of its own: it is never shown as zero, as good or as empty.
 - **`FR-UI-BOTTLENECK`** The load of a disk is its operations under way plus those its limits hold back. The bottleneck
   of a period is the disk with the highest load, if that is at least one half on average and more than half of the
   pool's. When the limits of one of its members held that back for longer than it worked, the limit of that member is
-  named instead. Otherwise the answer is that no disk holds the pool back. Members on one physical disk count
+  named instead; of several such members the one held back the longest. A disk counts for as long as it was measured. Otherwise the answer is that no disk holds the pool back. Members on one physical disk count
   together. One half, because a single program copying to a disk held to 1 MiB/s was measured to keep 0.5 to 0.8
   operations waiting.
 - **`FR-UI-EXPORT`** What a chart shows is exported as CSV with the same points: times in UTC (ISO 8601),
@@ -1090,9 +1091,11 @@ is an answer of its own: it is never shown as zero, as good or as empty.
 | `FR-UI-CHANGES` | a share whose address holds a password | it is added and its limit is changed | both entries are there, the password is neither in the log nor in its export |
 | `FR-UI-CHARTS` | a member silent for an hour | the day is shown | a gap in its line, not a zero |
 | `FR-UI-CHARTS` | 990 operations of 1 ms and 10 of 200 ms in a minute | the minute is shown | median and 95th percentile up to 1 ms, and the 10 in their class |
+| `FR-UI-CHARTS` | a slow disk there for a minute of an hour, beside a fast one | the hour is shown | the pool's percentiles count the operations of that minute, not an hour of them |
 | `FR-UI-COMPARE` | an SSD and a hard disk | they are compared | both charts have the same scale and unit |
 | `FR-UI-BOTTLENECK` | three disks, one answering ten times slower, under steady writes | the period is analysed | that disk is named |
 | `FR-UI-BOTTLENECK` | a disk held to 1 MiB/s | files are copied to it | its limit is named, not the disk |
+| `FR-UI-BOTTLENECK` | two members on one disk, one busy and held back a little, one held back for longer than it worked | the period is analysed | the limit of the second is named |
 | `FR-UI-EXPORT` | a chart with a gap, German locale | it is exported | the same points, decimal points, an empty field in the gap |
 
 ### 6.14 Optional per-pool trash (CMP-TRASH)
@@ -1185,7 +1188,8 @@ rates cannot be averaged.
 
 The limits are hard; a pool with so many members that it reaches one keeps a shorter span. A condensed
 frame has the mean, the lowest and the highest value, so a short peak is still there after years; the response time
-classes have the mean only.
+classes have the mean only. A reading that was not in all of the measurements of its period (a member that came, went or
+was away) also keeps in how many it was, so that a minute of it does not count like the whole hour.
 
 **Files** (`SAFE-HISTORY`, Must). `<config root>/history/<pool id>/<number>.<level>.hist`, a ring of
 append-only segments; the oldest segment is deleted when a new one starts.

@@ -13,7 +13,9 @@ public class PoolAnalysisTests {
   private static readonly Guid _A = Guid.NewGuid(), _B = Guid.NewGuid(), _C = Guid.NewGuid();
 
   private static HistorySeries _Series(Guid subject, HistoryMetric metric, params (long Time, float Value)[] points)
-    => new(subject, metric, [.. points.Select(p => new HistoryPoint(p.Time, p.Value, p.Value, p.Value))]);
+    => new(subject, metric, [.. points.Select(p => new HistoryPoint(p.Time, p.Value, p.Value, p.Value, 60))]);
+
+  private static HistorySeries _For(HistorySeries series, long seconds) => series with { Points = [.. series.Points.Select(p => p with { Seconds = seconds })] };
 
   private static PoolAnalysis _Of(params HistorySeries[] series) => PoolAnalysis.Of(new(60, series), m => m.ToString());
 
@@ -48,7 +50,7 @@ public class PoolAnalysisTests {
   [Test]
   [Category("HappyPath")]
   public void Lines_GivenCondensedPoints_ThenTheirExtremesAreKept() {
-    var analysis = _Of(new HistorySeries(HistoryFrame.Pool, HistoryMetric.ReadRate, [new(0, 10, 1, 90)]));
+    var analysis = _Of(new HistorySeries(HistoryFrame.Pool, HistoryMetric.ReadRate, [new(0, 10, 1, 90, 60)]));
 
     var line = analysis.Subjects[HistoryFrame.Pool][AnalysisLine.ReadRate];
     (line.Lowest![0], line.Highest![0]).Should().Be((1f, 90f));
@@ -65,6 +67,17 @@ public class PoolAnalysisTests {
     analysis.Subjects[_B][AnalysisLine.Median].Mean.Should().Equal(256f);
     analysis.Subjects[HistoryFrame.Pool][AnalysisLine.Median].Mean.Should().Equal(1f);
     analysis.Subjects[HistoryFrame.Pool][AnalysisLine.Percentile95].Mean.Should().Equal(256f);
+  }
+
+  [Test]
+  [Category("EdgeCase")]
+  public void ResponseTime_GivenASlowDiskThereForASecondOfAMinute_ThenOnlyTheOperationsOfThatSecondCount() {
+    var analysis = _Of(
+      _Series(_A, HistoryMetric.UpTo1ms, (0, 100)),
+      _For(_Series(_B, HistoryMetric.UpTo256ms, (0, 100)), 1));
+
+    analysis.Subjects[HistoryFrame.Pool][AnalysisLine.Percentile95].Mean.Should().Equal([1f], "1 operation of 61 was slow");
+    analysis.Subjects[_B][AnalysisLine.Percentile95].Mean.Should().Equal(256f);
   }
 
   [Test]
@@ -126,6 +139,20 @@ public class PoolAnalysisTests {
     found.Kind.Should().Be(BottleneckKind.Limit);
     found.Members.Should().Equal(_B);
   }
+
+  [Test]
+  [Category("EdgeCase")]
+  public void Bottleneck_GivenABusierMemberHeldBackMoreBesideALimitedOne_ThenTheLimitThatOutweighsItsWorkIsNamed() {
+    var found = PoolAnalysis.Of(new(60, [.. _Load(_A, 3, 2), .. _Load(_B, 0.1f, 1)]), _ => "1").Bottleneck;
+
+    found.Kind.Should().Be(BottleneckKind.Limit);
+    found.Members.Should().Equal(_B);
+  }
+
+  [Test]
+  [Category("EdgeCase")]
+  public void Bottleneck_GivenADiskThereForASecondOfEachMinute_ThenItCountsForThatSecond()
+    => _Bottleneck(_Load(_A, 8, 0).Select(s => _For(s, 1)), _Load(_B, 2, 0)).Members.Should().Equal(_B);
 
   [Test]
   [Category("EdgeCase")]

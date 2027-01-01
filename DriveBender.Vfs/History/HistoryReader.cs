@@ -14,7 +14,8 @@ public sealed record HistoryQuery(long From, long To, int Points) {
     => (this.Subject == null || this.Subject == reading.Subject) && (this.Metrics == null || this.Metrics.Contains(reading.Metric));
 }
 
-public readonly record struct HistoryPoint(long Time, float Mean, float Lowest, float Highest);
+/// <param name="Seconds">For how long it was measured, which may be less than the step.</param>
+public readonly record struct HistoryPoint(long Time, float Mean, float Lowest, float Highest, long Seconds);
 
 public sealed record HistorySeries(Guid Subject, HistoryMetric Metric, IReadOnlyList<HistoryPoint> Points);
 
@@ -52,7 +53,7 @@ public static class HistoryReader {
       step = Math.Max(step, levels[coarser].Step);
     }
 
-    return new(step, _Series(frames, query, step));
+    return new(step, _Series(frames, query, step, levels[0].Step));
   }
 
   /// <summary>When the history begins; null when there is none.</summary>
@@ -61,7 +62,7 @@ public static class HistoryReader {
 
   private static long _Begin(long time, long step) => time - time % step;
 
-  private static List<HistorySeries> _Series(IEnumerable<HistoryFrame> frames, HistoryQuery query, long step) {
+  private static List<HistorySeries> _Series(IEnumerable<HistoryFrame> frames, HistoryQuery query, long step, int secondsPerSample) {
     var series = new Dictionary<(Guid, HistoryMetric), SortedDictionary<long, Accumulator>>();
     foreach (var frame in frames)
       foreach (var reading in frame.Readings) {
@@ -80,7 +81,7 @@ public static class HistoryReader {
 
     return [.. series.OrderBy(s => s.Key).Select(s => new HistorySeries(s.Key.Item1, s.Key.Item2, [.. s.Value.Select(p => {
       var (mean, lowest, highest) = p.Value.Result;
-      return new HistoryPoint(p.Key, mean, lowest, highest);
+      return new HistoryPoint(p.Key, mean, lowest, highest, p.Value.Samples * secondsPerSample);
     })]))];
   }
 }

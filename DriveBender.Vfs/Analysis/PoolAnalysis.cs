@@ -76,8 +76,8 @@ public sealed record PoolAnalysis(long Step, IReadOnlyList<long> Times, IReadOnl
       for (var c = 0; c < LatencyClasses.Count; ++c)
         foreach (var point in series.GetValueOrDefault(LatencyClasses.MetricOf(c)) ?? []) {
           var at = index[point.Time];
-          (classes[at] ??= new double[LatencyClasses.Count])[c] += point.Mean;
-          (classesOfAll[at] ??= new double[LatencyClasses.Count])[c] += point.Mean;
+          (classes[at] ??= new double[LatencyClasses.Count])[c] += (double)point.Mean * point.Seconds;
+          (classesOfAll[at] ??= new double[LatencyClasses.Count])[c] += (double)point.Mean * point.Seconds;
         }
 
       _ResponseTimes(lines, classes);
@@ -115,7 +115,7 @@ public sealed record PoolAnalysis(long Step, IReadOnlyList<long> Times, IReadOnl
       pool[AnalysisLine.Temperature] = new(hottest);
 
     subjects[HistoryFrame.Pool] = pool;
-    return new(history.Step, times, subjects, _BottleneckOf(subjects, times.Count, diskOf));
+    return new(history.Step, times, subjects, _BottleneckOf(history, diskOf));
   }
 
   private static List<long> _Times(HistoryAnswer history) {
@@ -140,29 +140,29 @@ public sealed record PoolAnalysis(long Step, IReadOnlyList<long> Times, IReadOnl
     float?[] At(double share) => [.. classes.Select(c => c != null && LatencyClasses.Percentile(c, share) is { } found ? (float?)LatencyClasses.BoundOf(found) : null)];
   }
 
-  private static Bottleneck _BottleneckOf(IReadOnlyDictionary<Guid, IReadOnlyDictionary<AnalysisLine, LineValues>> subjects, int times, Func<Guid, string> diskOf) {
-    var loads = subjects.Where(s => s.Value.ContainsKey(AnalysisLine.UnderWay)).ToDictionary(s => s.Key, s => (
-      UnderWay: s.Value[AnalysisLine.UnderWay].Mean, HeldBack: s.Value.TryGetValue(AnalysisLine.HeldBack, out var held) ? held.Mean : new float?[times]));
+  private static Bottleneck _BottleneckOf(HistoryAnswer history, Func<Guid, string> diskOf) {
+    var loads = history.Series.Where(s => s.Metric is HistoryMetric.UnderWay or HistoryMetric.HeldBack).ToLookup(s => s.Subject);
 
     // a disk that was away did nothing meanwhile; when none was measured, nobody knows
-    var measured = Enumerable.Range(0, times).Count(i => loads.Values.Any(l => l.UnderWay[i] != null));
+    var known = history.Series.Where(s => s.Metric == HistoryMetric.UnderWay).SelectMany(s => s.Points).Select(p => p.Time).ToHashSet();
+    var measured = history.Series.SelectMany(s => s.Points).Where(p => known.Contains(p.Time)).GroupBy(p => p.Time).Sum(t => t.Max(p => p.Seconds));
     if (measured == 0)
       return new(BottleneckKind.Unknown, []);
 
     var disks = loads.GroupBy(l => diskOf(l.Key), StringComparer.OrdinalIgnoreCase).Select(d => (
-      Members: d.Select(m => (Id: m.Key, UnderWay: Mean(m.Value.UnderWay), HeldBack: Mean(m.Value.HeldBack))).ToArray(),
-      Load: d.Sum(m => Mean(m.Value.UnderWay) + Mean(m.Value.HeldBack)))).ToArray();
+      Members: d.Select(m => (Id: m.Key, UnderWay: Mean(m, HistoryMetric.UnderWay), HeldBack: Mean(m, HistoryMetric.HeldBack))).ToArray(),
+      Load: d.Sum(m => Mean(m, HistoryMetric.UnderWay) + Mean(m, HistoryMetric.HeldBack)))).ToArray();
     var all = disks.Sum(d => d.Load);
     var (members, load) = disks.MaxBy(d => d.Load);
     if (load < _BUSY || load <= all / 2)
       return new(BottleneckKind.None, []);
 
     // a limit belongs to a member, so it is held against the work of that one
-    var held = members.MaxBy(m => m.HeldBack);
-    return held.HeldBack > held.UnderWay
+    return members.Where(m => m.HeldBack > m.UnderWay).OrderByDescending(m => m.HeldBack).ToArray() is [var held, ..]
       ? new(BottleneckKind.Limit, [held.Id], held.UnderWay, held.HeldBack, load / all)
       : new(BottleneckKind.Disk, [.. members.Select(m => m.Id)], members.Sum(m => m.UnderWay), members.Sum(m => m.HeldBack), load / all);
 
-    double Mean(float?[] values) => values.Sum(v => (double)(v ?? 0)) / measured;
+    double Mean(IEnumerable<HistorySeries> member, HistoryMetric metric)
+      => member.Where(s => s.Metric == metric).SelectMany(s => s.Points).Sum(p => (double)p.Mean * p.Seconds) / measured;
   }
 }

@@ -54,7 +54,7 @@ public static class DiskTrend {
       var operations = new double[LatencyClasses.Count];
       for (var i = 0; i < operations.Length; ++i)
         if (points.TryGetValue(LatencyClasses.MetricOf(i), out var all))
-          operations[i] = all.Where(p => p.Time > today - toDays * _DAY && p.Time <= today - fromDays * _DAY).Sum(p => (double)p.Mean) * 3600;
+          operations[i] = all.Where(p => p.Time > today - toDays * _DAY && p.Time <= today - fromDays * _DAY).Sum(p => (double)p.Mean * p.Seconds);
 
       return operations.Sum() >= _MIN_OPERATIONS ? LatencyClasses.Percentile(operations, 0.5) : null;
     }

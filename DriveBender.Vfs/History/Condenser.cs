@@ -6,13 +6,16 @@ internal sealed class Accumulator {
   private long _weight;
   private float _lowest = float.PositiveInfinity, _highest = float.NegativeInfinity;
 
+  /// <param name="samples">Those of its frame.</param>
   public void Add(in Reading reading, int samples) {
-    var weight = Math.Max(1, samples);
+    var weight = Math.Max(1, reading.Samples > 0 ? reading.Samples : samples);
     this._sum += (double)reading.Mean * weight;
     this._weight += weight;
     this._lowest = Math.Min(this._lowest, reading.Lowest);
     this._highest = Math.Max(this._highest, reading.Highest);
   }
+
+  public long Samples => this._weight;
 
   public (float Mean, float Lowest, float Highest) Result => ((float)(this._sum / this._weight), this._lowest, this._highest);
 }
@@ -31,9 +34,10 @@ public sealed class Condenser(int step) {
     if (this._samples > 0 && period != this._period) {
       finished = new(this._period, this._samples, [.. this._readings.Select(r => {
         var (mean, lowest, highest) = r.Value.Result;
+        var samples = r.Value.Samples == this._samples ? 0 : (int)r.Value.Samples;
         return LatencyClasses.IsClass(r.Key.Metric)
-          ? Reading.Of(r.Key.Subject, r.Key.Metric, mean) // 15 of them per member, and only their sums are of use
-          : new Reading(r.Key.Subject, r.Key.Metric, mean, lowest, highest);
+          ? Reading.Of(r.Key.Subject, r.Key.Metric, mean) with { Samples = samples } // 15 of them per member, and only their sums are of use
+          : new Reading(r.Key.Subject, r.Key.Metric, mean, lowest, highest, samples);
       })]);
       this._readings.Clear();
       this._samples = 0;

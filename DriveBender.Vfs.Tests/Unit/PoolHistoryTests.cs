@@ -49,7 +49,7 @@ public class PoolHistoryTests {
     answer.Step.Should().Be(5);
     answer.Series.Should().HaveCount(3);
     answer.Series.Single(s => s.Metric == HistoryMetric.WriteRate).Subject.Should().Be(HistoryFrame.Pool);
-    answer.Series.Single(s => s.Metric == HistoryMetric.WriteRate).Points.Should().Equal(new HistoryPoint(_START, 1234.5f, 1234.5f, 1234.5f));
+    answer.Series.Single(s => s.Metric == HistoryMetric.WriteRate).Points.Should().Equal(new HistoryPoint(_START, 1234.5f, 1234.5f, 1234.5f, 5));
     answer.Series.Single(s => s.Metric == HistoryMetric.Temperature).Subject.Should().Be(_DISK);
     answer.Series.Single(s => s.Metric == HistoryMetric.LatencyMs).Points.Single().Mean.Should().Be(0.25f);
   }
@@ -107,6 +107,22 @@ public class PoolHistoryTests {
     condenser.Add(new(_START + 5, 1, []));
 
     condenser.Add(_Frame(_START + 60, 0))!.Readings.Single().Mean.Should().Be(40);
+  }
+
+  [Test]
+  [Category("EdgeCase")]
+  public void Read_GivenAMemberThereForAPartOfTheTime_ThenEveryLevelKnowsForHowLong() {
+    HistoryLevel[] levels = [.. _SMALL, new("1h", 3600, 10, 3, 1 << 20)];
+    var history = new PoolHistory(this._directory, levels);
+    for (var i = 0; i < 1440; ++i) // two hours; the disk is there for 90 s of the first, in two different minutes
+      history.Append(new(_START + 5 * i, 1, i is < 12 or >= 24 and < 30
+        ? [Reading.Of(HistoryFrame.Pool, HistoryMetric.ReadRate, 1), Reading.Of(_DISK, HistoryMetric.ReadRate, i < 12 ? 10 : 40)]
+        : [Reading.Of(HistoryFrame.Pool, HistoryMetric.ReadRate, 1)]));
+
+    var answer = HistoryReader.Read(this._directory, new(_START, _START + 3599, 1), levels);
+
+    answer.Series.Single(s => s.Subject == _DISK).Points.Should().Equal(new HistoryPoint(_START, 20, 10, 40, 90));
+    answer.Series.Single(s => s.Subject == HistoryFrame.Pool).Points.Should().Equal(new HistoryPoint(_START, 1, 1, 1, 3600));
   }
 
   [Test]
