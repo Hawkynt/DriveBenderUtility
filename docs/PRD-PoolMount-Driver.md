@@ -194,7 +194,8 @@ best-effort passthrough; the **`performance` write mode** (RAM→fast→capacity
 cascade, §6.8); **remote capacity backends** FTP / SFTP / WebDAV; auto-mount as a
 Windows service / Linux `systemd` unit; live GUI dashboard metrics; **checksum DB
 + out-of-band-change detection & reconciliation** (§6.15); **GUI/CLI i18n**
-(English + German, §6.13); **optional per-pool trash** (§6.14).
+(English + German, §6.13); **optional per-pool trash** (§6.14); **read-only members
+inside disk images and archives** (§6.0.8).
 
 ### 3.3 Could
 Per-file read prefetch heuristics from access patterns; compression/dedup of
@@ -213,7 +214,8 @@ DriveBender's fundamental whole-file-copy model; treating **RAM as a durable
 tier** (RAM only ever *accelerates* — a write is never acknowledged from RAM
 alone unless the user explicitly accepts volatility, §6.8/`SAFE-RAM`); using
 random-access remote protocols as if they were local disks (remote backends are
-whole-file capacity/archive tiers, §6.7).
+whole-file capacity/archive tiers, §6.7); writing to members inside images and
+archives (§6.0.8 is read-only).
 
 ---
 
@@ -378,6 +380,7 @@ candidate roots — all local volumes, configured search paths, and reachable UN
 hints — for a marker matching `(poolId, memberId)`. Resolution is by **marker
 content, not path**, so `A:\` today and `E:\` tomorrow resolve to the same
 member. Newly resolved paths are written back to the manifest.
+A path may lead through disk images and archives (§6.0.8); there the marker is always required.
 
 #### 6.0.4 Physical-volume identity & failure domains (`SAFE-PHYS`, Must)
 Because members may be **subfolders**, the engine must key placement and the
@@ -391,6 +394,8 @@ mount source. Consequences:
 - **Free-space accounting** uses the *volume's* free space, adjusted for
   `reserveBytes` and de-duplicated across members sharing a volume (never
   double-count) (`FR-SPACE-SHARED`, Must).
+- A member **inside an image or archive** has the disk that holds the outermost file as its
+  domain and adds no space (`SAFE-NEST-DOMAIN`, §6.0.8).
 
 #### 6.0.5 Offline / removable / network members (`SAFE-OFFLINE`, Must)
 Members may be absent at mount or vanish live (removable unplugged, UNC
@@ -456,6 +461,172 @@ public sealed record PoolMember(Guid MemberId, string ResolvedPath,
 `PoolHealth` reports resolved/missing members, same-physical-volume conflicts,
 and network-durability warnings so the host can surface them.
 
+#### 6.0.8 Members inside images and archives (`FR-NEST`, Should)
+`C:\MyImage.img\Data\MyArchive.zip\PoolData` is a member path like any other. The manifest holds that text
+and nothing else: no marker character, no scheme, no note on what a step is. *Container* below means a disk
+image or an archive, *outermost file* the first container of the path, the one that lies on a real drive or
+share. Such a member is read-only; writing is a later step of its own. Not built yet: #124 to #127 follow
+this section.
+
+**The path**
+
+- **`FR-NEST-WALK`** The path is walked from left to right. A folder is entered, a mount point and a link to
+  a folder included. A regular file is recognised by its content and entered, and so on to the end, which is
+  a folder or the root of a container. Anything else (device, pipe, a file that is not recognised) ends the
+  walk. What the drive calls a folder is never opened as a container, whatever its name, so a path that
+  exists as a folder from end to end is the ordinary member it has always been.
+- **`FR-NEST-CONTENT`** The content decides what a file is. Its extension only says what to try first, and
+  never makes a file unreadable or readable. A file system that describes the whole image is taken before a
+  partition table, because a bootable ISO has both; a partition table is taken before a file system that
+  only tolerates the content, because a FAT reader finds an empty disk in a partitioned one. Compression
+  around a single file is not a step: `backup.tar.gz\PoolData` and `disk.img.gz\Data` lead straight inside.
+- **`FR-NEST-PARTITION`** In an image with a partition table the next step is `Partition n`, counted from 1
+  in the order of the table, in any case of letters. With exactly one partition it may be left out. With
+  several it may not: the walk ends and names them all with label, file system and size. Where the step is
+  possible it is read as the partition; a folder that really has this name is reached by writing the
+  partition before it. An image without a partition table has no such step, there it is a folder's name.
+- **`FR-NEST-NAMES`** On Windows `\` and `/` both separate, mixed as well. On Linux `/` separates and `\` is
+  a character of a name, as everywhere there. `.` and `..` are resolved before the walk, so they never lead
+  out of a container. In an archive, entries written with `\` are split into folders, on both systems. The
+  exact name is looked for first; otherwise, where the host or the file system ignores case, the only one
+  that differs in case, and if there are several the walk ends and names them. Of a folder and a file with
+  one name in an archive the folder counts, of several files the last, which is what unpacking would leave.
+- **`FR-NEST-INSIDE`** Nothing in a container leads out of it. An entry with `..`, a drive or a leading
+  separator in its name is left out and counted in the log. A link is followed within its container only, an
+  absolute one from the container's root, 40 at most.
+- **`FR-NEST-REASON`** When the walk ends early, the member is offline, and the reason names the step and
+  one cause: not found, not recognised, encrypted, damaged, several partitions, a part missing (split
+  archive, image with a parent), not supported, too deep, too large, changing or in use, in its own pool, no
+  or another marker, no answer. It is in the health of the pool, the command line and on the member's card.
+- The outermost file lies on a drive or a share. Containers on remote members (`sftp://`, `webdav://`,
+  cloud) are not supported.
+
+**Who it is**
+
+- **`FR-NEST-AGAIN`** Nothing is remembered about what a path was. At the mount and on every return the path
+  is walked anew, and what is there now decides: an archive today, a mount point tomorrow. A role set by the
+  operator stays in the manifest; it is without effect while the member lies in a container, and holds again
+  when the path leads to an ordinary folder.
+- **`SAFE-NEST-MARKER`** The end of the path holds `.drivebenderutility/member.json` with this pool and this
+  member, or the member is offline and nothing is written. Unlike an ordinary folder (§6.0.3), a path
+  through a container is never accepted without the marker. The search for a moved member looks at folders
+  only, never into containers.
+- **Adding** takes the member id from the marker, since none can be written. Refused, with the reason: no
+  marker (the message gives the file's path and the content it needs), the marker of another pool (there is
+  no taking over), and an id that is a member already, which is the case when a member was packed and is
+  still in the pool. The manifest copy in the container is as old as the container: it is not refreshed,
+  does not count towards `SAFE-MANIFEST`, and a pool recovered from it says how old it is.
+- **`SAFE-NEST-DOMAIN`** The failure domain is the disk that holds the outermost file, after links. All
+  members in one image, and ordinary members on the same disk, are one domain. An image which the operating
+  system has mounted is an ordinary, writable member, and its domain is likewise the disk that holds the
+  image file, where the system tells it.
+- **`SAFE-NEST-OWN`** A member is refused when its outermost file lies in the same pool, however deep: below
+  the folder of one of its members, below its mount, or inside another pool that in turn has a member in
+  this one. Real locations are compared, not the text of the paths. It is checked at every walk, so a file
+  moved there later takes the member offline. Members may not lie within each other in a container either.
+
+**What it does**
+
+- **`SAFE-NEST-READONLY`** No write reaches the container or anything in it: no marker, journal, checksum,
+  recycle bin, time stamp or repair. It is never chosen for a new file, a copy, a move or a drain, whatever
+  its role, and adds neither free nor total space to the pool. Removing the member leaves the container as
+  it is; before that the files which are nowhere else are counted and named.
+- **`SAFE-NEST-COPY`** A file in it is not a durable copy: not for the duplication level, not for
+  `minCopiesBeforeAck`, not for `FR-UI-PROTECT` and `FR-UI-LOSS`. A file whose other copies are too few is
+  reported as unprotected. Repair reads from the container to make the copies its folder asks for, so files
+  that are only there come to lie on the writable members as well, as far as there is room; how many bytes
+  that is, is said before the member is added. Other reads prefer a copy outside.
+- **`SAFE-NEST-SUPERSEDED`** A file written, renamed or deleted in the pool is so for good, though the
+  container keeps its old content. The new version goes to a writable member; a file or folder that is only
+  in the container is copied there before it is renamed, and without room for that the rename fails. A
+  deleted file that is only in the container does not go to the recycle bin. Before the change, the pool
+  records on its writable members that the container's file no longer counts, whether the member is there at
+  that moment or not; if the record cannot be written, the change fails. Such a file is never listed or read
+  again, not after a mount, not when the new version is offline, which is then an error and not an old
+  answer. If a name is on a writable member too, that one counts, whatever the times say. When the path
+  becomes an ordinary folder, the changes owed are made there, as for every member that was away. A pool
+  without a writable member refuses changes as read-only.
+- **`SAFE-NEST-CHANGE`** The outermost file is identified by file id, size and modification time. They are
+  compared before a read and again before its bytes are handed out. If they differ, the read is served by
+  another copy or fails, everything cached from the container is dropped, and the path is walked again. So a
+  read gives old contents or an error, never a mixture. A file changed less than 2 s ago, or with a time in
+  the future, is entered only when two looks 2 s apart agree; one still being copied waits. On Windows
+  nobody else can open the file for writing while it is in use; replacing it stays possible. Not noticed is
+  a program that changes the file and restores its time, or writes through a memory map before the system
+  updates the time.
+- **`SAFE-NEST-LOST`** When the outermost file is moved, deleted or its disk ejected, the member goes
+  offline and the pool goes on (§6.0.5). Damage inside costs the files it touches: a failed checksum of the
+  container is a read error, never wrong bytes.
+
+**Limits** (`SAFE-NEST-LIMITS`, Must for this section)
+
+| What | Limit | Beyond it |
+| --- | --- | --- |
+| containers in one path | 8 | member offline, "too deep" |
+| entries in one container | 1,000,000 | member offline, "too large" |
+| unpacked content on disk, per machine | 64 GiB, and 10% of that disk stay free | the longest unused goes first; what still does not fit cannot be read, a container on the path: member offline, "too large" |
+| one entry while unpacking | the size its container states | stopped, "damaged" |
+| time a mount waits for the walk | 3 s | the pool comes up without the member, which joins when the walk is done |
+
+- **`FR-NEST-RANGE`** What is stored as it is (file systems, tar, uncompressed zip entries) is read in
+  place, in ranges. What is compressed is unpacked once, in the background and to disk, never as a whole in
+  memory, into a folder below the configuration folder that only the pool's account can read. It is emptied
+  at the unmount, and after a crash at the next mount.
+
+**What the libraries give** (`Hawkynt.FileFormats.FileSystems` and `.Archives` 1.0.0.776, measured on images
+made with `mkfs.fat`, `mkfs.ext4`, `sfdisk`, `xorriso`, `zip`, `7z` and `tar`). Names, sizes and times are
+listed without unpacking, in under 0.1 s for archives and images with 300 MB in them. To be built or
+repaired for #124 and #125:
+
+- Opening an entry unpacks the whole of it, in memory, for tar and uncompressed zip too, and fails above 2
+  GiB. `FR-NEST-RANGE` needs readers that seek, here or in the library.
+- An encrypted file list (7z) and a truncated archive end in the same type of exception; only the message
+  differs.
+- The partition of a qcow2 image was listed, but came out empty.
+- The packages recognise no file by themselves: the list of formats is empty until it is filled, FAT has no
+  signature, and every zip also matches as an Android bundle.
+- `..`, absolute names, `\` and double names are handed on as they are in the archive.
+
+**Scenarios**
+
+| Requirement | Given | When | Then |
+| --- | --- | --- | --- |
+| `FR-NEST-WALK` | a folder in a zip in a FAT image, with the marker | the pool is mounted | its files are in the pool |
+| `FR-NEST-WALK` | a real folder called `x.zip` with the marker | the pool is mounted | an ordinary, writable member |
+| `FR-NEST-WALK` | a pipe called `x.zip` | the path is walked | "not recognised" for that step, nothing waits |
+| `FR-NEST-CONTENT` | a zip called `a.dat` | the path is walked | entered as an archive |
+| `FR-NEST-CONTENT` | a text file called `a.zip` | the path is walked | "not recognised", step `a.zip` |
+| `FR-NEST-CONTENT` | a bootable ISO that also has a partition table | the path is walked without `Partition n` | the files of the ISO |
+| `FR-NEST-CONTENT` | `backup.tar.gz` | `backup.tar.gz\PoolData` is walked | found, with no step for the tar |
+| `FR-NEST-PARTITION` | an image with one partition | walked with and without `Partition 1` | the same folder |
+| `FR-NEST-PARTITION` | an image with two partitions | the step is left out | refused, both named with label, file system and size |
+| `FR-NEST-PARTITION` | one partition with a folder `Partition 1` in it | `x.img\Partition 1\Partition 1` is walked | that folder |
+| `FR-NEST-NAMES` | Windows, `C:\My.img/Data\My.zip/PoolData` | the path is walked | the same folder as with `\` alone |
+| `FR-NEST-NAMES` | Linux, a real folder `a\b` | `/mnt/a\b` is walked | that folder |
+| `FR-NEST-NAMES` | `Data` and `DATA` in an ext4 image, Windows | `x.img\data` is walked | refused, both named |
+| `FR-NEST-INSIDE` | entries `../up.txt` and `/abs.txt`, and a link to `/etc` | the pool is listed and read | nothing from outside the archive |
+| `FR-NEST-REASON` | an encrypted zip in an image | the path is walked | "encrypted", and the step is the zip, not the image |
+| `FR-NEST-AGAIN` | a member in `~/archive.zip` | it returns as a mount point with the same marker | it goes on as an ordinary member, writable in its role |
+| `FR-NEST-AGAIN` | that mount point | it returns as an archive | it goes on read-only, without a setting |
+| `SAFE-NEST-MARKER` | the archive is replaced by one without the marker, or with that of another member | it returns | offline, nothing written |
+| `SAFE-NEST-MARKER` | a member was packed into a zip and is still in the pool | the zip is added | refused: this member is in the pool already |
+| `SAFE-NEST-DOMAIN` | 2 copies, a disk, and an image on the same disk | the pool is mounted | one failure domain, and the warning of §6.0.4 |
+| `SAFE-NEST-OWN` | an image in a zip in a member's folder, reached through a link | it is added | refused |
+| `SAFE-NEST-OWN` | the outermost file is moved into the mounted pool | the path is walked again | offline, "in its own pool" |
+| `SAFE-NEST-READONLY` | the member has the role `capacity` and all others are full | a file is written | no room; size, time and content of the outermost file are as before |
+| `SAFE-NEST-COPY` | 2 copies asked for, one on a disk, one in the archive | the copies are counted | unprotected; after the repair there are two outside |
+| `SAFE-NEST-SUPERSEDED` | a file that is only in the archive | it is written | the new version is on a writable member, the archive unchanged |
+| `SAFE-NEST-SUPERSEDED` | a file that is only in the archive | it is renamed | its content is on a writable member under the new name, the old name is gone |
+| `SAFE-NEST-SUPERSEDED` | a file that is also in the archive was deleted | the pool is mounted again | it stays gone |
+| `SAFE-NEST-SUPERSEDED` | it was written, and the member with the new version is offline | it is read | an error, not the old content |
+| `SAFE-NEST-SUPERSEDED` | it was replaced by a version with an older time | the pool is mounted again and it is read | the version written last |
+| `SAFE-NEST-CHANGE` | the outermost file is overwritten in place during a read | the read ends | old contents or an error, never a mixture |
+| `SAFE-NEST-LOST` | the disk of the outermost file is ejected during a read | the pool is used | the member is offline, files with other copies stay readable |
+| `SAFE-NEST-LIMITS` | a zip that states 1 KB and unpacks to 10 GB | it is read | stopped at 1 KB, "damaged" |
+| `SAFE-NEST-LIMITS` | a zip in a zip, nine deep | the path is walked | "too deep" |
+| `SAFE-NEST-LIMITS` | a path that takes 30 s to unpack | the pool is mounted | up after 3 s, the member joins later |
+| `FR-NEST-RANGE` | a 3 GiB file in a tar | its last 4 KiB are read | right, with nothing unpacked |
+
 ### 6.1 Physical byte-range I/O — `IVolumeIO` (CMP-IO)
 Core is file-granular; the engine needs byte-range access and atomic placement
 primitives. Add a thin abstraction over a volume's files.
@@ -512,6 +683,7 @@ public interface IVolumeIOBackend {
 | `ftp`/`ftps` | ⚠️ (`REST`) | ⚠️ (`RNFR/RNTO`) | ❌ | user/pass ref | capacity (whole-file) |
 | `webdav` | ⚠️ (`Range`+`PUT`) | ⚠️ (`MOVE`) | ❌ | basic/bearer ref | capacity (whole-file) |
 | `tftp` | ❌ | ❌ | ❌ | none | archive only (Could) |
+| inside an image or archive (no scheme, §6.0.8) | read only | ❌ | ❌ | that of the outermost file | read-only, never a durable copy (Should) |
 
 - **Capability adaptation (`FR-CAP-ADAPT`, Must):** the engine queries `Caps`
   and degrades gracefully — a backend lacking `AtomicRename` gets a
@@ -1465,6 +1637,9 @@ enforced and tested:
     and classified conservatively (corruption vs. legitimate external edit vs.
     conflict); repair/accept/quarantine never overwrites or deletes the last copy
     of any content, and ambiguity is kept (never guessed) for user resolution.
+17. `SAFE-NEST-*` — a member inside an image or archive is never written to, never
+    counts as a durable copy, never brings back what the pool has replaced or deleted,
+    and never gives a mixture of two versions of its outermost file (§6.0.8).
 
 Every `SAFE-*` requirement has at least one dedicated fault-injection test
 (§11.3). **A `SAFE-*` regression is release-blocking.**

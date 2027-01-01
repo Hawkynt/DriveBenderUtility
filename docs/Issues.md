@@ -1793,6 +1793,12 @@ being deleted, because what they cost is the point.
    `remove-drive` always moves data. Safe, but `repair` tells the user to pass `--dry-run false`,
    which the parser does not accept.
 
+6. **An image mounted through a loop device counts as a disk of its own.** The failure domain of a
+   member there is `/dev/loop0`, not the disk that holds the image file, so two such images on one disk
+   pass for two disks and may get both copies of a file (`HostEnvironment._LinuxWholeDisk`; read in the
+   code, not run, since it takes root). Linux names the file in `/sys/class/block/loop0/loop/backing_file`.
+   A VHD mounted on Windows has not been looked at. Required by `SAFE-NEST-DOMAIN` (PRD § 6.0.8).
+
 The three throughput items that stood here — sync-over-async across the providers, the absence of
 provider-level range reads, and the whole-object RAM spikes — are closed above.
 
