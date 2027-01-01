@@ -415,6 +415,8 @@ unreachable). Behaviour reuses the drive-loss model (`SAFE-DEGRADE`, §10):
   (`.drivebenderutility/member.json`) was seen is present only while the marker is
   there. The mount point an unmounted disk leaves behind is not its return, and the
   pool never creates a member's root: with the disk away that is refused as offline.
+  A disk that comes back wiped has no marker either: it stays away, and the next
+  mount takes it in again and heals it.
 - **Network members** (`network: true`): treated as higher-latency, possibly
   weaker-durability. `fsync` semantics on UNC are validated per share; if the
   share cannot guarantee durable flush, the member is ineligible to satisfy
