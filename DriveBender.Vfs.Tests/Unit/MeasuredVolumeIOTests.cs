@@ -1,5 +1,6 @@
 using DivisonM.Vfs;
 using DivisonM.Vfs.Engine;
+using DivisonM.Vfs.History;
 using DivisonM.Vfs.Tests.TestSupport;
 using FluentAssertions;
 using NUnit.Framework;
@@ -39,7 +40,26 @@ public class MeasuredVolumeIOTests {
         stream.Write(buffer, 0, buffer.Length);
 
     measured.AverageLatencyMs.Should().BeApproximately(3.5, 1e-9);
+    measured.TimeUnderWay.Should().Be(TimeSpan.FromMilliseconds(7));
+    measured.OperationsByClass[LatencyClasses.IndexOf(7)].Should().Be(1);
+    measured.OperationsByClass.Sum().Should().Be(measured.Samples);
+  }
 
+  [Test]
+  [Category("EdgeCase")]
+  public void OccupancyMeter_GivenSomeoneStillInside_ThenTheirTimeCountsAlready() {
+    var time = new ManualTime();
+    var meter = new OccupancyMeter(time);
+    meter.Enter();
+    time.Advance(TimeSpan.FromSeconds(2));
+    meter.Enter();
+    time.Advance(TimeSpan.FromSeconds(3));
+    meter.Total.Should().Be(TimeSpan.FromSeconds(8));
+
+    meter.Leave();
+    meter.Leave();
+    time.Advance(TimeSpan.FromHours(1));
+    meter.Total.Should().Be(TimeSpan.FromSeconds(8));
   }
 
   [Test]

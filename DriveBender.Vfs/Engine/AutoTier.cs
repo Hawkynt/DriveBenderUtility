@@ -1,4 +1,6 @@
-﻿namespace DivisonM.Vfs.Engine;
+﻿using DivisonM.Vfs.History;
+
+namespace DivisonM.Vfs.Engine;
 
 /// <summary>
 /// Latency-measuring decorator over a member: every storage-touching operation — including the
@@ -73,11 +75,26 @@ public sealed class MeasuredVolumeIO(IVolumeIO inner, TimeProvider? time = null)
 
   private long _bytesRead, _bytesWritten;
 
+  private readonly long[] _byClass = new long[LatencyClasses.Count];
+  private readonly OccupancyMeter _underWay = new(time);
+
+  /// <summary>Operations since the member was opened, by response time (<see cref="LatencyClasses"/>).</summary>
+  public long[] OperationsByClass {
+    get {
+      lock (this._lock)
+        return [.. this._byClass];
+    }
+  }
+
+  /// <summary>Time spent in operations since the member was opened, each counted for itself and those not finished included.</summary>
+  public TimeSpan TimeUnderWay => this._underWay.Total;
+
   private void _Record(int kind, double milliseconds) {
     lock (this._lock) {
       this._ewmaMs[kind] = this._samplesOf[kind] == 0 ? milliseconds : _ALPHA * milliseconds + (1 - _ALPHA) * this._ewmaMs[kind];
       ++this._samplesOf[kind];
       ++this._samples;
+      ++this._byClass[LatencyClasses.IndexOf(milliseconds)];
       this._lastSampleTimestamp = this._time.GetTimestamp();
     }
   }
@@ -88,12 +105,23 @@ public sealed class MeasuredVolumeIO(IVolumeIO inner, TimeProvider? time = null)
   /// <summary>Feeds an observed metadata-operation latency directly — for tests.</summary>
   public void RecordMetadataLatency(double milliseconds) => this._Record(_METADATA, milliseconds);
 
+  private long _Begin() {
+    this._underWay.Enter();
+    return this._time.GetTimestamp();
+  }
+
+  private void _End(int kind, long started) {
+    var took = this._time.GetElapsedTime(started);
+    this._underWay.Leave();
+    this._Record(kind, took.TotalMilliseconds);
+  }
+
   private T _Timed<T>(int kind, Func<T> operation) {
-    var started = this._time.GetTimestamp();
+    var started = this._Begin();
     try {
       return operation();
     } finally {
-      this._Record(kind, this._time.GetElapsedTime(started).TotalMilliseconds);
+      this._End(kind, started);
     }
   }
 
@@ -169,23 +197,23 @@ public sealed class MeasuredVolumeIO(IVolumeIO inner, TimeProvider? time = null)
     public override int Read(Span<byte> buffer) {
       // timed inline rather than through _Timed: a Span is a ref struct and cannot be captured by
       // the lambda that helper takes
-      var started = owner._time.GetTimestamp();
+      var started = owner._Begin();
       try {
         var read = inner.Read(buffer);
         Interlocked.Add(ref owner._bytesRead, read);
         return read;
       } finally {
-        owner.RecordLatency(owner._time.GetElapsedTime(started).TotalMilliseconds);
+        owner._End(_DATA, started);
       }
     }
 
     public override void Write(ReadOnlySpan<byte> buffer) {
-      var started = owner._time.GetTimestamp();
+      var started = owner._Begin();
       try {
         inner.Write(buffer);
         Interlocked.Add(ref owner._bytesWritten, buffer.Length);
       } finally {
-        owner.RecordLatency(owner._time.GetElapsedTime(started).TotalMilliseconds);
+        owner._End(_DATA, started);
       }
     }
     public override void Flush() => owner._Timed(_FLUSH, inner.Flush);

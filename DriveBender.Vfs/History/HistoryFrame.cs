@@ -20,10 +20,34 @@ public enum HistoryMetric : byte {
   Operations = 16,
   ShortFiles = 17,
   ShortBytes = 18,
+
+  // operations per second by response time, see LatencyClasses
+  UpTo125us = 19,
+  UpTo250us = 20,
+  UpTo500us = 21,
+  UpTo1ms = 22,
+  UpTo2ms = 23,
+  UpTo4ms = 24,
+  UpTo8ms = 25,
+  UpTo16ms = 26,
+  UpTo32ms = 27,
+  UpTo64ms = 28,
+  UpTo128ms = 29,
+  UpTo256ms = 30,
+  UpTo512ms = 31,
+  UpTo1024ms = 32,
+  Over1024ms = 33,
+
+  /// <summary>Operations inside the member on average.</summary>
+  UnderWay = 34,
+
+  /// <summary>Operations waiting on average because a limit of the member holds them back.</summary>
+  HeldBack = 35,
 }
 
 /// <summary>One value of one metric for one subject (a member, or <see cref="HistoryFrame.Pool"/>); condensed ones keep their extremes.</summary>
-public readonly record struct Reading(Guid Subject, HistoryMetric Metric, float Mean, float Lowest, float Highest) {
+/// <param name="Samples">In how many measurements of its frame it was; 0 when it was in all of them.</param>
+public readonly record struct Reading(Guid Subject, HistoryMetric Metric, float Mean, float Lowest, float Highest, int Samples = 0) {
   public static Reading Of(Guid subject, HistoryMetric metric, double value) => new(subject, metric, (float)value, (float)value, (float)value);
 }
 

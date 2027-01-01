@@ -970,8 +970,8 @@ is an answer of its own: it is never shown as zero, as good or as empty.
 - **`FR-UI-TREND`** A disk gets worse when, between the first and the last reading of the last 30 days, its reallocated sectors, pending
   sectors or media errors have grown; when its spare has shrunk; when its temperature averaged over the
   last week is 5 °C or more above that of the four weeks before; or when its median response time has
-  risen by two classes or more over the same periods, with at least 1000 operations in each (not judged
-  until the response time classes are recorded). The temperature needs a day of readings in the last week
+  risen by two classes or more over the same periods, with at least 1000 operations counted in each (an hour in which the
+  disk was measured for a minute has those of that minute). The temperature needs a day of readings in the last week
   and a week of them in the four before. Wear is answered with the date on which it reaches 100% at the
   pace of the last 90 days, given at least 14 days of it. A disk that is not connected or whose values
   cannot be read is "not known", with the reason; that it got worse stays said.
@@ -1017,16 +1017,26 @@ is an answer of its own: it is never shown as zero, as good or as empty.
   nobody asked for through the program has "not known" for its author. The repairs which the pool makes by
   itself are summed up, one entry a minute at most. `GET /api/pool/changes?pool=[&kind=][&limit=]` gives
   the newest first, `GET /api/pool/changes/export?pool=[&kind=]` all of them as CSV.
-- **`FR-UI-CHARTS`** Ranges from one hour to everything there is. A gap stays a gap. A condensed point
-  shows its lowest and highest value. Response time is shown as median and 95th percentile, each as the
-  upper bound of its class ("up to 8 ms"). Lost and returned members, repairs and changed settings are
-  marked from the change log.
-- **`FR-UI-COMPARE`** One small chart per disk, side by side, with the same scale and one unit per axis.
-- **`FR-UI-BOTTLENECK`** The bottleneck of a period is the disk with the most operations under way, if it
-  has at least one on average and more than half of the pool's. When its limits held it back for longer
-  than it worked, the limit is named instead. Otherwise the answer is that no disk holds the pool back.
+- **`FR-UI-CHARTS`** Ranges from one hour to everything there is, now or earlier. A gap stays a gap. A condensed point
+  shows its lowest and highest value, where it was measured as it is; what is computed (response time, cache hits,
+  fill level) has none. Response time is shown as median and 95th percentile, each as the
+  upper bound of its class ("up to 8 ms"), on a scale that doubles; the class above 1024 ms has no bound, 2048 stands
+  for it. That of the pool is that of all operations of its members, its temperature that of the hottest disk. Lost and
+  returned members, repairs and changed settings are marked from the change log, the newest 1000 of the period. Every
+  chart can be read with the keyboard alone: the arrows move through the points, which are spoken.
+- **`FR-UI-COMPARE`** One small chart per member, side by side, with the same scale and one unit per axis. A member no
+  longer in the pool is shown for the time it was.
+- **`FR-UI-BOTTLENECK`** The load of a disk is its operations under way plus those its limits hold back. The bottleneck
+  of a period is the disk with the highest load, if that is at least one half on average and more than half of the
+  pool's. When the limits of one of its members held that back for longer than it worked, the limit of that member is
+  named instead; of several such members the one held back the longest. A disk counts for as long as it was measured. Otherwise the answer is that no disk holds the pool back. Members on one physical disk count
+  together. One half, because a single program copying to a disk held to 1 MiB/s was measured to keep 0.5 to 0.8
+  operations waiting.
 - **`FR-UI-EXPORT`** What a chart shows is exported as CSV with the same points: times in UTC (ISO 8601),
-  units in the header, a decimal point in every language, and an empty field for a gap.
+  units in the header, a decimal point in every language, and an empty field for a gap. The same rows are there as a
+  table. The dashboard writes the file from the values it has drawn, so the two cannot differ.
+- `GET /api/pool/analysis?pool=&from=&to=&points=` gives all of it, with the parameters of §6.16; `from=first` begins
+  with the history. All lines share one row of `times`, and `null` is a gap.
 
 **Measurements**
 
@@ -1081,9 +1091,11 @@ is an answer of its own: it is never shown as zero, as good or as empty.
 | `FR-UI-CHANGES` | a share whose address holds a password | it is added and its limit is changed | both entries are there, the password is neither in the log nor in its export |
 | `FR-UI-CHARTS` | a member silent for an hour | the day is shown | a gap in its line, not a zero |
 | `FR-UI-CHARTS` | 990 operations of 1 ms and 10 of 200 ms in a minute | the minute is shown | median and 95th percentile up to 1 ms, and the 10 in their class |
+| `FR-UI-CHARTS` | a slow disk there for a minute of an hour, beside a fast one | the hour is shown | the pool's percentiles count the operations of that minute, not an hour of them |
 | `FR-UI-COMPARE` | an SSD and a hard disk | they are compared | both charts have the same scale and unit |
 | `FR-UI-BOTTLENECK` | three disks, one answering ten times slower, under steady writes | the period is analysed | that disk is named |
 | `FR-UI-BOTTLENECK` | a disk held to 1 MiB/s | files are copied to it | its limit is named, not the disk |
+| `FR-UI-BOTTLENECK` | two members on one disk, one busy and held back a little, one held back for longer than it worked | the period is analysed | the limit of the second is named |
 | `FR-UI-EXPORT` | a chart with a gap, German locale | it is exported | the same points, decimal points, an empty field in the gap |
 
 ### 6.14 Optional per-pool trash (CMP-TRASH)
@@ -1159,7 +1171,7 @@ its members. A *frame* holds the readings of one moment.
 | Subject | Metrics |
 | --- | --- |
 | pool | read and write rate, operations per second (the sum of its members'), cache hits and misses per second, files waiting to be written, files and bytes with too few copies or none in reach (as last counted), free and total space |
-| member | read and write rate, operations per second (reads, writes, flushes and changes of names), response time, free and total space, reachable (1 or 0), temperature, wear used, spare left, reallocated and pending sectors, media errors |
+| member | read and write rate, operations per second (reads, writes, flushes and changes of names), response time, operations per second in each response time class, operations under way and held back by limits (§6.13.1), free and total space, reachable (1 or 0), temperature, wear used, spare left, reallocated and pending sectors, media errors |
 
 A value that is not known is left out, never written as 0: the space of an unreachable member or of a
 remote that reports none, the response time of a member nobody used since the last frame, and SMART
@@ -1175,7 +1187,9 @@ rates cannot be averaged.
 | `1h` | hour | 5 years | 128 MiB |
 
 The limits are hard; a pool with so many members that it reaches one keeps a shorter span. A condensed
-frame has the mean, the lowest and the highest value, so a short peak is still there after years.
+frame has the mean, the lowest and the highest value, so a short peak is still there after years; the response time
+classes have the mean only. A reading that was not in all of the measurements of its period (a member that came, went or
+was away) also keeps in how many it was, so that a minute of it does not count like the whole hour.
 
 **Files** (`SAFE-HISTORY`, Must). `<config root>/history/<pool id>/<number>.<level>.hist`, a ring of
 append-only segments; the oldest segment is deleted when a new one starts.

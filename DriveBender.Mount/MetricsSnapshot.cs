@@ -14,6 +14,12 @@ public sealed record MemberLatencyRow(Guid MemberId, double AvgMs, long Samples)
 /// <summary>What one member moved since the mount: file content only, copies and repairs included.</summary>
 public sealed record MemberTrafficRow(Guid MemberId, long ReadBytes, long WrittenBytes);
 
+/// <summary>How a member was used since the mount (FR-UI-BOTTLENECK).</summary>
+/// <param name="Classes">Operations by response time, see <see cref="DivisonM.Vfs.History.LatencyClasses"/>.</param>
+/// <param name="UnderWayMs">Time spent in operations, each counted for itself.</param>
+/// <param name="HeldBackMs">Time operations waited because of the member's limits.</param>
+public sealed record MemberLoadRow(Guid MemberId, long[] Classes, double UnderWayMs, double HeldBackMs);
+
 /// <summary>
 /// One member's live free/total space, tracked by the POOL and published in the snapshot — the
 /// manager reads this instead of probing disks itself (the pool already refreshes it cyclically).
@@ -76,6 +82,7 @@ public sealed record MetricsSnapshot {
   public IReadOnlyList<ActivityRow> RecentActivity { get; init; } = [];
   public IReadOnlyList<MemberLatencyRow> MemberLatencies { get; init; } = [];
   public IReadOnlyList<MemberTrafficRow> MemberTraffic { get; init; } = [];
+  public IReadOnlyList<MemberLoadRow> MemberLoad { get; init; } = [];
   public IReadOnlyList<MemberSpaceRow> MemberSpace { get; init; } = [];
   public IReadOnlyList<MemberHealthRow> MemberHealth { get; init; } = [];
 }
@@ -120,6 +127,10 @@ public sealed class MetricsPublisher(IHostEnvironment host) {
       MemberTraffic = members == null
         ? []
         : [.. members.OfType<MeasuredVolumeIO>().Select(m => new MemberTrafficRow(m.MemberId, m.BytesRead, m.BytesWritten))],
+      MemberLoad = members == null
+        ? []
+        : [.. members.OfType<MeasuredVolumeIO>().Select(m => new MemberLoadRow(m.MemberId, m.OperationsByClass,
+          Math.Round(m.TimeUnderWay.TotalMilliseconds, 3), Math.Round(fs.TimeHeldBack(m.MemberId).TotalMilliseconds, 3)))],
       // per-member free/total from the engine's own live view — no disk probing needed downstream
       MemberSpace = members == null
         ? []

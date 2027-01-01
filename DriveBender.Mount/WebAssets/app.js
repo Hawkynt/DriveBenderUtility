@@ -1494,6 +1494,7 @@ function render(data) {
   container.querySelectorAll(".card").forEach(c => { if (!seen.has(c.dataset.id)) { flowState.delete(c.dataset.id); c.remove(); } });
   fx.sample(pools);
   overview.frame(pools);
+  analysis.frame(pools);
   alarms.frame(pools);
 }
 
@@ -1531,10 +1532,49 @@ function markStale(panel, error) {
   failed.textContent = `Not up to date: ${error}`;
 }
 
+// a change of the log in words; also beside its mark in the charts
+function changeText(c) {
+  const member = c.member ? `<b>${esc(c.member)}</b>` : "a member", what = `<b>${esc(c.what)}</b>`, now = esc(c.new);
+  const values = c.old == null && c.new == null ? "" : c.old == null ? `: set to ${now}` : c.new == null ? `: removed, was ${esc(c.old)}` : `: ${esc(c.old)} → ${now}`;
+  switch (c.kind) {
+    case "poolCreated": return "Pool created";
+    case "poolImported": return "Pool imported";
+    case "poolAdopted": return "Pool adopted";
+    case "poolRecovered": return "Pool recovered from its members";
+    case "poolForgotten": return "Pool forgotten by this machine";
+    case "setting": return `${c.member ? member + ", " : ""}${what}${values}`;
+    case "role": return `${member}, role${values}`;
+    case "limit": return `${member}, limit ${what}${values}`;
+    case "memberAdded": return `${member} added: ${now}`;
+    case "memberRemoved": return `${member} removed, was ${esc(c.old)}`;
+    case "memberReplaced": return `${member} replaced${values}`;
+    case "memberLost": return `${member} lost`;
+    case "memberReturned": return `${member} returned`;
+    case "mounted": return `Mounted at ${now}`;
+    case "unmounted": return `Unmounted from ${esc(c.old)}`;
+    case "stopped": return "Stopped without an unmount";
+    case "repaired": return `Repair: ${now}${c.what ? ` (${esc(c.what)})` : ""}`;
+    case "repairFailed": return `Repair failed: ${now}${c.what ? ` (${esc(c.what)})` : ""}`;
+    case "snapshotTaken": return `Snapshot ${what} taken`;
+    case "snapshotDeleted": return `Snapshot ${what} deleted`;
+    case "binEmptied": return `Recycle bin emptied: ${now}`;
+    default: return `${esc(c.kind)} ${esc(c.what)}${values}`;
+  }
+}
+
+// a plain link could not carry the token without showing it in the browser's list of downloads
+function saveFile(blob, name) {
+  const a = el("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = name.replace(/[^\p{L}\p{N} ._-]/gu, "_");
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+}
+
 const views = {}; // name in the address -> what to do when it is opened; the cards need nothing
 function showView() {
-  const here = ["overview", "alarms"].find(v => location.hash === "#" + v) || "pools";
-  for (const v of ["pools", "overview", "alarms"]) {
+  const here = ["overview", "analysis", "alarms"].find(v => location.hash === "#" + v) || "pools";
+  for (const v of ["pools", "overview", "analysis", "alarms"]) {
     document.getElementById(v).hidden = v !== here;
     const link = document.getElementById("nav-" + v);
     if (v === here) link.setAttribute("aria-current", "page"); else link.removeAttribute("aria-current");
@@ -1558,7 +1598,7 @@ const overview = (() => {
     critical: ["bad",  "✕", "Act now"],
   };
   const LEVELS = { critical: ["bad", "✕", "Critical"], warning: ["warn", "!", "Warning"], unknown: ["info", "?", "Not known"] };
-  const METRICS = { reallocatedSectors: "reallocated sectors", pendingSectors: "pending sectors", mediaErrors: "media errors", sparePercent: "spare blocks", temperature: "mean temperature" };
+  const METRICS = { reallocatedSectors: "reallocated sectors", pendingSectors: "pending sectors", mediaErrors: "media errors", sparePercent: "spare blocks", temperature: "mean temperature", latencyMs: "median response time" };
 
   function duration(s) {
     if (s < 60) return "less than a minute";
@@ -1623,7 +1663,7 @@ const overview = (() => {
   }
 
   function trendCell(t) {
-    const value = (m, v) => m === "temperature" ? `${v.toFixed(0)} °C` : m === "sparePercent" ? `${v}%` : count(v);
+    const value = (m, v) => m === "temperature" ? `${v.toFixed(0)} °C` : m === "sparePercent" ? `${v}%` : m === "latencyMs" ? (v > 1024 ? "over 1024 ms" : `up to ${v} ms`) : count(v);
     const worn = t.wornOut ? `<div>worn out about ${day(t.wornOut)}</div>` : "";
     if (t.state === "worse")
       return `${mark("warn", "!")}gets worse${t.reasons.map(r => `<div>${METRICS[r.metric] || esc(r.metric)}: ${value(r.metric, r.from)} → ${value(r.metric, r.to)}</div>`).join("")}${worn}`;
@@ -1737,6 +1777,369 @@ const overview = (() => {
   };
 })();
 
+// ---- analysis: values over time, disks compared, export (FR-UI-CHARTS, -COMPARE, -BOTTLENECK, -EXPORT) ----
+// One answer of the daemon holds all lines of a period over the same times, so a position means the same
+// moment in every chart, and a chart, its table and its CSV are three views of the same rows.
+const analysis = (() => {
+  const EVERY_MS = 15000, HOUR = 3600, DAY = 24 * HOUR, POINTS = 400;
+  const box = document.getElementById("analysis");
+  const RANGES = [["1 hour", HOUR], ["6 hours", 6 * HOUR], ["1 day", DAY], ["7 days", 7 * DAY], ["30 days", 30 * DAY], ["1 year", 365 * DAY], ["All", 0]];
+
+  const percent = v => `${+v.toFixed(1)}%`;
+  const number = v => v >= 100 ? count(Math.round(v)) : String(+v.toPrecision(2));
+  const OPEN_CLASS = 2048; // stands for everything over 1024 ms
+  const upTo = v => v >= OPEN_CLASS ? "over 1024 ms" : `up to ${v} ms`;
+  // line: [name in the answer, name on the page, style, unit in the CSV if it is another one]
+  const CHARTS = {
+    throughput:  { title: "Throughput", unit: "bytes/s", lines: [["readRate", "Read", "one"], ["writeRate", "Written", "two"]], show: v => (v < 1 ? "0 B" : fmtBytes(v)) + "/s", base: 1024 },
+    response:    { title: "Response time", unit: "ms", csvUnit: `ms, upper bound, ${OPEN_CLASS} = over 1024`, lines: [["median", "Median", "one"], ["percentile95", "95th percentile", "one dashed"]], show: upTo, log: true },
+    operations:  { title: "Operations", unit: "1/s", lines: [["operations", "Operations", "one"]], show: v => number(v) + "/s" },
+    hits:        { title: "Cache hits", unit: "%", lines: [["cacheHits", "Cache hits", "one"]], show: percent, full: 100 },
+    load:        { title: "Operations under way", unit: "on average", lines: [["underWay", "Worked on", "one"], ["heldBack", "Held back by a limit", "two dashed"]], show: number },
+    temperature: { title: "Temperature", unit: "°C", lines: [["temperature", "Temperature", "one"]], show: v => `${+v.toFixed(1)} °C`, floating: true },
+    fill:        { title: "Fill level", unit: "%", lines: [["fill", "Fill level", "one"]], show: percent, full: 100 },
+  };
+  const OF_POOL = ["throughput", "response", "operations", "hits", "temperature", "fill"];
+  const OF_DISKS = ["throughput", "response", "operations", "load", "temperature", "fill"];
+
+  const MARKS = { lost: ["bad", "✕", "disk lost or repair failed"], back: ["ok", "✓", "disk back or repaired"], changed: ["info", "•", "something changed"] };
+  const markOf = kind => ["memberLost", "repairFailed"].includes(kind) ? "lost" : ["memberReturned", "repaired"].includes(kind) ? "back" : "changed";
+
+  let pools = [], chosen = null, range = DAY, end = null, compared = "throughput";
+  let data = null, due = 0, asked = 0, busy = false, charts = [];
+
+  const now = () => Math.floor((Date.parse(frameStamp) || Date.now()) / 1000);
+  const utc = t => new Date(t * 1000).toISOString().replace(".000Z", "Z");
+  const pool = () => pools.find(p => p.id === chosen);
+
+  // ---- scales ----
+  function linear(top, base) {
+    const unit = base ? base ** Math.max(0, Math.floor(Math.log(Math.max(top, 1)) / Math.log(base))) : 1;
+    const raw = (top / unit || 1) / 3, power = 10 ** Math.floor(Math.log10(raw));
+    const step = [1, 2, 5, 10].find(s => s * power >= raw) * power * unit;
+    const ticks = [];
+    for (let i = 0; i * step < top + step * 0.999; ++i) ticks.push(i * step);
+    return ticks.length > 1 ? ticks : [0, step];
+  }
+
+  // the same for all charts that are compared
+  function scaleOf(spec, subjects) {
+    let low = Infinity, high = -Infinity;
+    for (const lines of subjects)
+      for (const [key] of spec.lines)
+        for (const values of [lines[key]?.mean, lines[key]?.lowest, lines[key]?.highest])
+          for (const v of values || []) if (v != null) { low = Math.min(low, v); high = Math.max(high, v); }
+    if (low > high) return null;
+
+    let ticks, place = v => v;
+    if (spec.log) {
+      place = Math.log2;
+      const from = Math.floor(place(low)), to = Math.max(from + 1, Math.ceil(place(high))), step = Math.ceil((to - from) / 4);
+      ticks = [];
+      for (let e = from; e < to + step; e += step) ticks.push(2 ** e);
+    } else if (spec.full) ticks = [0, 25, 50, 75, 100];
+    else if (spec.floating) {
+      const step = [1, 2, 5, 10].find(s => (high - low) / s <= 4) || 20;
+      ticks = [];
+      for (let v = Math.floor(low / step) * step; v < high + step; v += step) ticks.push(v);
+      if (ticks.length < 2) ticks.push(ticks[0] + step);
+    } else ticks = linear(high, spec.base);
+
+    const [a, b] = [place(ticks[0]), place(ticks[ticks.length - 1])];
+    return { ticks, at: v => (place(Math.max(v, spec.log ? ticks[0] : v)) - a) / (b - a) };
+  }
+
+  function timeTicks(from, to, most) {
+    const span = to - from, ticks = [];
+    const text = (t, options) => ticks.push([t, new Date(t * 1000).toLocaleString(undefined, options)]);
+    if (span > 120 * DAY) {
+      const every = [1, 2, 3, 6, 12, 24].find(m => span / (m * 30.4 * DAY) <= most) || 60;
+      const d = new Date(from * 1000);
+      for (let m = Math.ceil((d.getFullYear() * 12 + d.getMonth() + 1) / every) * every; ; m += every) {
+        const t = new Date(Math.floor(m / 12), m % 12, 1).getTime() / 1000;
+        if (t > to) return ticks;
+        text(t, { month: "short", year: "numeric" });
+      }
+    }
+
+    const every = [300, 600, 900, 1800, HOUR, 2 * HOUR, 3 * HOUR, 6 * HOUR, 12 * HOUR, DAY, 2 * DAY, 5 * DAY, 10 * DAY, 20 * DAY, 30 * DAY].find(s => span / s <= most) || 40 * DAY;
+    const shift = new Date(from * 1000).getTimezoneOffset() * 60; // ticks at full hours and midnights of this place
+    for (let t = Math.ceil((from - shift) / every) * every + shift; t <= to; t += every) {
+      const d = new Date(t * 1000);
+      if (every >= DAY || (span > DAY && d.getHours() === 0 && d.getMinutes() === 0)) text(t, { day: "numeric", month: "short" });
+      else text(t, { hour: "2-digit", minute: "2-digit" });
+    }
+    return ticks;
+  }
+
+  // ---- one chart ----
+  function chart(kind, name, actions) {
+    const spec = CHARTS[kind], root = el("section", "an-chart");
+    root.innerHTML = `<header><h3>${name == null ? spec.title : esc(name)}${kind === "temperature" && name == null ? ", hottest disk" : ""} <span>${spec.unit}</span></h3>
+      ${spec.lines.length < 2 ? "" : `<span class="an-key">${spec.lines.map(([, text, style]) => `<span>${lineKey(style)}${text}</span>`).join("")}</span>`}
+      ${actions ? `<span class="an-actions">${button("table", "Table")}${button("csv", "CSV")}</span>` : ""}</header>
+      <div class="an-plot" tabindex="0" role="slider" aria-orientation="horizontal" aria-label="${esc(name == null ? spec.title : `${spec.title} of ${name}`)}"><svg aria-hidden="true"></svg><div class="an-tip" aria-hidden="true" hidden></div></div>`;
+    const plot = root.querySelector(".an-plot"), svg = plot.querySelector("svg"), tip = root.querySelector(".an-tip");
+    let lines = {}, marks = [], scale = null, x = () => 0, at = -1, left = 0, width = 0, height = 0;
+
+    function draw(given, shownMarks, shared) {
+      [lines, scale] = [given, shared];
+      const { from, to, times } = data;
+      [width, height] = [plot.clientWidth, plot.clientHeight];
+      if (width === 0) return;
+      svg.setAttribute("viewBox", `0 0 ${width} ${height}`);
+      plot.setAttribute("aria-valuemin", 0);
+      plot.setAttribute("aria-valuemax", Math.max(0, times.length - 1));
+      const empty = !spec.lines.some(([key]) => lines[key]?.mean.some(v => v != null));
+      if (!scale || empty) {
+        svg.innerHTML = `<text class="none" x="${width / 2}" y="${height / 2}" text-anchor="middle">${kind === "temperature" ? "No disk reported it in this period" : kind === "response" ? "No operation in this period" : "Not measured in this period"}</text>`;
+        if (!scale) { marks = []; point(-1); return; }
+      }
+
+      left = spec.base ? 66 : 54;
+      const top = 14, bottom = height - 20, right = width - 10;
+      x = t => left + (t - from) / (to - from) * (right - left);
+      const y = v => bottom - scale.at(v) * (bottom - top), n = v => v.toFixed(1);
+      const grid = scale.ticks.map(v => `<line class="grid" x1="${left}" x2="${right}" y1="${n(y(v))}" y2="${n(y(v))}"/><text x="${left - 6}" y="${n(y(v) + 4)}" text-anchor="end">${spec.log ? (v >= OPEN_CLASS ? ">1024" : v) : spec.show(v).replace("/s", "")}</text>`).join("");
+      const time = timeTicks(from, to, Math.max(2, Math.floor((right - left) / 80))).filter(([t]) => x(t) > left + 14 && x(t) < right - 22)
+        .map(([t, text]) => `<text x="${n(x(t))}" y="${height - 4}" text-anchor="middle">${esc(text)}</text>`).join("");
+
+      const drawn = empty ? [`<text class="none" x="${(left + right) / 2}" y="${(top + bottom) / 2}" text-anchor="middle">${kind === "temperature" ? "It reports none" : "Nothing in this period"}</text>`] : spec.lines.map(([key, , style]) => {
+        const l = lines[key];
+        if (!l) return "";
+        let path = "", area = "", dots = "";
+        for (const [a, b] of runs(l.mean)) {
+          const each = [...Array(b - a).keys()].map(i => a + i);
+          if (b - a === 1) dots += `<circle class="${style}" cx="${n(x(times[a]))}" cy="${n(y(l.mean[a]))}" r="2"/>`;
+          else path += "M" + each.map(i => `${n(x(times[i]))} ${n(y(l.mean[i]))}`).join("L");
+          if (l.lowest && each.some(i => l.highest[i] > l.lowest[i]))
+            area += "M" + [...each.map(i => `${n(x(times[i]))} ${n(y(l.highest[i]))}`), ...each.reverse().map(i => `${n(x(times[i]))} ${n(y(l.lowest[i]))}`)].join("L") + "Z";
+        }
+        return `<path class="spread ${style}" d="${area}"/><path class="line ${style}" d="${path}"/>${dots}`;
+      });
+
+      marks = [];
+      for (const m of shownMarks) {
+        const t = Date.parse(m.utc) / 1000, last = marks[marks.length - 1], what = markOf(m.kind);
+        if (last && x(t) - last.x < 12) { last.all.push(m); if (what === "lost") last.what = what; }
+        else marks.push({ x: x(t), what, all: [m] });
+      }
+      const flags = marks.map(m => `<line class="flag ${MARKS[m.what][0]}" x1="${n(m.x)}" x2="${n(m.x)}" y1="${top}" y2="${bottom}"/><text class="flag ${MARKS[m.what][0]}" x="${n(m.x)}" y="${top - 3}" text-anchor="middle">${MARKS[m.what][1]}</text>`).join("");
+      svg.innerHTML = `${grid}${time}${flags}${drawn.join("")}<line class="cross" y1="${top}" y2="${bottom}" hidden/>`;
+      point(at);
+    }
+
+    const near = px => marks.filter(m => Math.abs(m.x - px) < 8).flatMap(m => m.all);
+
+    function point(i) {
+      at = data && i >= 0 && i < data.times.length ? i : -1;
+      const cross = svg.querySelector(".cross");
+      if (cross) {
+        cross.toggleAttribute("hidden", at < 0);
+        if (at >= 0) { const px = x(data.times[at]); cross.setAttribute("x1", px); cross.setAttribute("x2", px); }
+      }
+      if (at >= 0) plot.setAttribute("aria-valuenow", at); else plot.removeAttribute("aria-valuenow");
+    }
+
+    function tell(i) {
+      if (i < 0 || i >= data.times.length) { tip.hidden = true; plot.removeAttribute("aria-valuetext"); return; }
+      const t = data.times[i], px = x(t), noted = near(px);
+      const rows = spec.lines.map(([key, text, style]) => {
+        const l = lines[key], v = l?.mean[i];
+        const spread = v != null && l.lowest && l.highest[i] > l.lowest[i] ? ` <small>${spec.show(l.lowest[i])} to ${spec.show(l.highest[i])}</small>` : "";
+        return `<div>${lineKey(style)}<b>${v == null ? "not known" : spec.show(v)}</b> ${text}${spread}</div>`;
+      }).join("");
+      tip.innerHTML = `<time>${new Date(t * 1000).toLocaleString(undefined, { day: "numeric", month: "short", year: data.to - data.from > 300 * DAY ? "numeric" : undefined, hour: "2-digit", minute: "2-digit", second: data.stepSeconds < 60 ? "2-digit" : undefined })}</time>${rows}
+        ${noted.slice(0, 4).map(m => `<div class="an-noted">${mark(...MARKS[markOf(m.kind)])}<span>${changeText(m)}</span></div>`).join("")}${noted.length > 4 ? `<div>and ${count(noted.length - 4)} more changes</div>` : ""}`;
+      tip.hidden = false;
+      const room = width - tip.offsetWidth;
+      tip.style.left = Math.max(0, Math.min(room, px < width / 2 ? px + 12 : px - 12 - tip.offsetWidth)) + "px";
+      plot.setAttribute("aria-valuetext", [...tip.children].map(c => c.textContent.trim().replace(/\s+/g, " ")).join(", "));
+    }
+
+    const go = i => { for (const c of charts) { c.point(i); c.hush(); } tell(i); };
+    plot.onpointermove = e => {
+      if (!data?.times.length) return;
+      const t = data.from + (e.clientX - plot.getBoundingClientRect().left - left) / (width - 10 - left) * (data.to - data.from);
+      go(nearest(data.times, t));
+    };
+    plot.onpointerleave = plot.onblur = () => { if (document.activeElement !== plot || !plot.matches(":focus-visible")) go(-1); };
+    plot.onfocus = () => { if (plot.matches(":focus-visible") && data?.times.length) go(at < 0 ? data.times.length - 1 : at); };
+    plot.onkeydown = e => {
+      const last = (data?.times.length || 0) - 1, far = Math.max(1, Math.round(last / 10)), here = at < 0 ? last : at;
+      const to = { ArrowLeft: here - 1, ArrowDown: here - 1, ArrowRight: here + 1, ArrowUp: here + 1, PageDown: here - far, PageUp: here + far, Home: 0, End: last }[e.key];
+      if (last < 0 || (to == null && e.key !== "Escape")) return;
+      e.preventDefault();
+      go(e.key === "Escape" ? -1 : Math.max(0, Math.min(last, to)));
+    };
+    return { root, kind, draw, point, hush: () => tell(-1), told: () => { if (!tip.hidden) tell(at); } };
+  }
+
+  const lineKey = style => `<svg class="an-line" width="18" height="8" aria-hidden="true"><path class="line ${style}" d="M0 4H18"/></svg>`;
+
+  function* runs(values) {
+    for (let a = 0; a < values.length; ++a) {
+      if (values[a] == null) continue;
+      let b = a;
+      while (b < values.length && values[b] != null) ++b;
+      yield [a, b];
+      a = b;
+    }
+  }
+
+  function nearest(times, t) {
+    let a = 0, b = times.length - 1;
+    while (b - a > 1) { const m = (a + b) >> 1; if (times[m] < t) a = m; else b = m; }
+    return t - times[a] <= times[b] - t ? a : b;
+  }
+
+  // ---- what a chart shows, as rows ----
+  function rowsOf(kind, subjects) {
+    const spec = CHARTS[kind], columns = [];
+    for (const [name, lines] of subjects)
+      for (const [key, text] of spec.lines) {
+        const l = lines[key], title = `${name ? name + ": " : ""}${text.toLowerCase()}`;
+        columns.push([title, l?.mean]);
+        if (l?.lowest) columns.push([title + ", lowest", l.lowest], [title + ", highest", l.highest]);
+      }
+    return { unit: spec.csvUnit || spec.unit, show: spec.show, columns };
+  }
+
+  function csvOf({ unit, columns }) {
+    const field = s => /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+    return [["time (UTC)", ...columns.map(([title]) => `${title} (${unit})`)].map(field).join(","),
+      ...data.times.map((t, i) => [utc(t), ...columns.map(([, values]) => values?.[i] ?? "")].join(","))].join("\r\n") + "\r\n";
+  }
+
+  function tableOf({ columns, show }, title) {
+    const body = el("div");
+    body.innerHTML = `<div class="ov-names" tabindex="0" role="region" aria-label="Values"><table><thead><tr><th scope="col">Time</th>${columns.map(([t]) => `<th scope="col">${esc(t)}</th>`).join("")}</tr></thead><tbody>${
+      data.times.map((t, i) => `<tr><td>${new Date(t * 1000).toLocaleString()}</td>${columns.map(([, v]) => `<td>${v?.[i] == null ? "" : show(v[i])}</td>`).join("")}</tr>`).reverse().join("")}</tbody></table></div>`;
+    infoModal(title, body, true);
+  }
+
+  // ---- the page ----
+  box.innerHTML = `<div class="an-controls">
+      <label data-part="which" hidden>Pool <select id="an-pool"></select></label>
+      <div role="group" aria-label="Period">${RANGES.map(([text, s]) => `<button class="small" data-range="${s}" aria-pressed="${s === range}">${text}</button>`).join("")}</div>
+      <div role="group" aria-label="Move the period">${button("earlier", "← Earlier")}${button("later", "Later →")}${button("now", "Now")}</div></div>
+    <article class="ov an" hidden><header><h2></h2><span class="an-period"></span></header>
+      <p data-part="bottleneck"></p><p class="ov-note" data-part="marks"></p>
+      <div class="an-grid" data-part="pool"></div>
+      <div class="al-head"><h3>Disks compared</h3><label>Show <select id="an-compared">${OF_DISKS.map(k => `<option value="${k}">${CHARTS[k].title}</option>`).join("")}</select></label>
+        <span class="an-actions">${button("table", "Table")}${button("csv", "CSV")}</span></div>
+      <div class="an-grid small" data-part="disks"></div></article>`;
+  const part = name => box.querySelector(`[data-part="${name}"]`), panel = box.querySelector(".an"), which = box.querySelector("#an-pool");
+  const ofPool = OF_POOL.map(kind => chart(kind, null, true));
+  part("pool").append(...ofPool.map(c => c.root));
+  let ofDisks = [], shape = "";
+
+  const nameOf = m => m.former ? `${m.name} (no longer in the pool)` : m.name;
+
+  function bottleneckText(b) {
+    const each = b.members.map(id => `<b>${esc(data.members.find(m => m.id === id)?.name ?? id)}</b>`).join(", ");
+    const names = b.members.length > 1 ? `the disk that holds ${each}` : each;
+    switch (b.kind) {
+      case "disk": return `${mark("warn", "!")}The pool waits for ${names}: ${Math.round(b.share * 100)}% of all operations under way were on it, ${number(b.underWay)} at a time on average.`;
+      case "limit": return `${mark("warn", "!")}The limit set for ${names} holds the pool back: ${number(b.heldBack)} operations waited for it on average, ${number(b.underWay)} were being worked on.`;
+      case "none": return `${mark("ok", "✓")}No disk held the pool back in this period.`;
+      default: return `${mark("info", "?")}Whether a disk held the pool back is not known: that was not measured in this period.`;
+    }
+  }
+
+  function draw() {
+    if (!data || box.hidden) return;
+    const kinds = [...new Set(data.marks.map(m => markOf(m.kind)))];
+    paint(part("bottleneck"), bottleneckText(data.bottleneck));
+    paint(part("marks"), kinds.length === 0 ? "" : `In the charts: ${Object.keys(MARKS).filter(k => kinds.includes(k)).map(k => `${mark(...MARKS[k])}${MARKS[k][2]}`).join(" ")}${data.moreMarks ? " (the newest 1,000)" : ""}`);
+    for (const c of ofPool) c.draw(data.pool, data.marks, scaleOf(CHARTS[c.kind], [data.pool]));
+
+    const wanted = JSON.stringify([compared, data.members.map(m => [m.id, nameOf(m)])]);
+    if (wanted !== shape) {
+      shape = wanted;
+      ofDisks = data.members.map(m => chart(compared, nameOf(m), false));
+      part("disks").replaceChildren(...ofDisks.map(c => c.root));
+    }
+    charts = [...ofPool, ...ofDisks];
+    const scale = scaleOf(CHARTS[compared], data.members.map(m => m.lines));
+    data.members.forEach((m, i) => ofDisks[i].draw(m.lines, data.marks.filter(x => !x.memberId || x.memberId === m.id), scale));
+    for (const c of charts) c.told();
+  }
+
+  async function refresh() {
+    const p = pool();
+    if (box.hidden || document.hidden || !p) return;
+
+    due = Date.now() + EVERY_MS;
+    const mine = ++asked, to = end ?? now();
+    busy = true;
+    const answer = await askJson(`/api/pool/analysis?pool=${p.id}&to=${to}&points=${POINTS}&from=${range ? to - range : "first"}`);
+    if (mine !== asked) return; // another choice was made meanwhile
+
+    busy = false;
+    panel.hidden = false;
+    panel.classList.remove("loading");
+    markStale(panel, answer.ok ? null : answer.error || "no answer");
+    if (!answer.ok) return;
+
+    data = answer.result;
+    panel.querySelector("h2").textContent = p.name;
+    panel.querySelector(".an-period").textContent = `${moment(data.from * 1000)} to ${moment(data.to * 1000)}`;
+    controls();
+    draw();
+  }
+
+  function controls() {
+    for (const b of box.querySelectorAll("[data-range]")) b.setAttribute("aria-pressed", +b.dataset.range === range);
+    box.querySelector("[data-act=earlier]").disabled = range === 0;
+    box.querySelector("[data-act=later]").disabled = box.querySelector("[data-act=now]").disabled = end == null;
+  }
+
+  function change() {
+    for (const c of charts) c.point(-1);
+    panel.classList.add("loading"); // what is shown stays until the answer is there
+    controls();
+    refresh();
+  }
+
+  box.onclick = e => {
+    const b = e.target.closest("button");
+    if (!b) return;
+    if (b.dataset.range != null) { range = +b.dataset.range; if (range === 0) end = null; change(); return; }
+
+    const { act } = b.dataset;
+    if (act === "earlier") { end = (end ?? now()) - range; change(); return; }
+    if (act === "later") { end += range; if (end >= now()) end = null; change(); return; }
+    if (act === "now") { end = null; change(); return; }
+    if (!data) return;
+
+    const one = ofPool.find(c => c.root.contains(b)), kind = one ? one.kind : compared;
+    const rows = rowsOf(kind, one ? [["", data.pool]] : data.members.map(m => [nameOf(m), m.lines]));
+    const title = `${CHARTS[kind].title}${one ? "" : " of the disks"}`;
+    if (act === "table") tableOf(rows, `${title} — ${pool().name}`);
+    else saveFile(new Blob([csvOf(rows)], { type: "text/csv;charset=utf-8" }), `${pool().name}-${title}.csv`);
+  };
+  which.onchange = () => { chosen = which.value; data = null; panel.hidden = true; change(); };
+  box.querySelector("#an-compared").onchange = e => { compared = e.target.value; draw(); };
+
+  let drawnAt = 0;
+  new ResizeObserver(() => { if (panel.clientWidth !== drawnAt) { drawnAt = panel.clientWidth; draw(); } }).observe(panel);
+  views.analysis = refresh;
+  const live = () => { if (end == null && !busy && Date.now() >= due) refresh(); };
+  document.addEventListener("visibilitychange", live);
+  setInterval(live, 1000);
+  return {
+    frame(list) {
+      pools = list;
+      if (!pool()) { chosen = list[0]?.id ?? null; data = null; panel.hidden = true; due = 0; }
+      const options = list.map(p => `<option value="${esc(p.id)}">${esc(p.name)}</option>`).join("");
+      if (which._html !== options) { which.innerHTML = which._html = options; which.value = chosen; }
+      part("which").hidden = list.length < 2;
+      if (!data && !busy && due === 0) refresh();
+    },
+  };
+})();
+
 // ---- alarms and the log of changes (FR-UI-ALARMS, FR-UI-CHANGES) ------------------------------
 // The live frame says how many alarms want attention, which the link in the header shows in every view.
 // The lists are asked for when the frame says that an alarm changed, and now and then for the log.
@@ -1781,35 +2184,6 @@ const alarms = (() => {
     const when = a.ended ? `${moment(a.beganLast)} to ${moment(a.ended)}${times}` : `since ${moment(a.beganLast)}${times}`;
     const state = a.ended ? "" : a.quiet ? '<span class="badge info">acknowledged</span>' : button("acknowledge", "Acknowledge", a.id);
     return `<li>${mark(a.ended ? "info" : cls, sign)}<span class="ov-level">${level}</span><span>${text(a)} <span class="ov-note">${when}</span> ${state}</span></li>`;
-  }
-
-  function changeText(c) {
-    const member = c.member ? `<b>${esc(c.member)}</b>` : "a member", what = `<b>${esc(c.what)}</b>`, now = esc(c.new);
-    const values = c.old == null && c.new == null ? "" : c.old == null ? `: set to ${now}` : c.new == null ? `: removed, was ${esc(c.old)}` : `: ${esc(c.old)} → ${now}`;
-    switch (c.kind) {
-      case "poolCreated": return "Pool created";
-      case "poolImported": return "Pool imported";
-      case "poolAdopted": return "Pool adopted";
-      case "poolRecovered": return "Pool recovered from its members";
-      case "poolForgotten": return "Pool forgotten by this machine";
-      case "setting": return `${c.member ? member + ", " : ""}${what}${values}`;
-      case "role": return `${member}, role${values}`;
-      case "limit": return `${member}, limit ${what}${values}`;
-      case "memberAdded": return `${member} added: ${now}`;
-      case "memberRemoved": return `${member} removed, was ${esc(c.old)}`;
-      case "memberReplaced": return `${member} replaced${values}`;
-      case "memberLost": return `${member} lost`;
-      case "memberReturned": return `${member} returned`;
-      case "mounted": return `Mounted at ${now}`;
-      case "unmounted": return `Unmounted from ${esc(c.old)}`;
-      case "stopped": return "Stopped without an unmount";
-      case "repaired": return `Repair: ${now}${c.what ? ` (${esc(c.what)})` : ""}`;
-      case "repairFailed": return `Repair failed: ${now}${c.what ? ` (${esc(c.what)})` : ""}`;
-      case "snapshotTaken": return `Snapshot ${what} taken`;
-      case "snapshotDeleted": return `Snapshot ${what} deleted`;
-      case "binEmptied": return `Recycle bin emptied: ${now}`;
-      default: return `${esc(c.kind)} ${esc(c.what)}${values}`;
-    }
   }
 
   function panelOf(pool) {
@@ -1899,18 +2273,13 @@ const alarms = (() => {
     return done.ok ? null : done.error || "no answer";
   }
 
-  // a plain link could not carry the token without showing it in the browser's list of downloads
   async function download(pool, kinds) {
     try {
       const answer = await fetch(`/api/pool/changes/export?pool=${pool.id}&kind=${kinds}`, auth);
       if (!(answer.headers.get("Content-Type") || "").startsWith("text/csv"))
         return (await answer.json()).error || "no answer";
 
-      const a = el("a");
-      a.href = URL.createObjectURL(await answer.blob());
-      a.download = `${pool.name.replace(/[^\p{L}\p{N} ._-]/gu, "_")}-changes.csv`;
-      a.click();
-      setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+      saveFile(await answer.blob(), `${pool.name}-changes.csv`);
       return null;
     } catch { return "the manager service does not answer"; }
   }

@@ -85,6 +85,17 @@ public sealed class SegmentRing {
   public static IEnumerable<HistoryFrame> ReadAll(string directory, HistoryLevel level, long from = long.MinValue, long to = long.MaxValue)
     => _Segments(directory, level).SelectMany(s => _Frames(s.Path, from, to));
 
+  /// <summary>The time of the first intact frame that is kept.</summary>
+  public static long? FirstTime(string directory, HistoryLevel level) {
+    foreach (var (_, path) in _Segments(directory, level)) {
+      var offset = HeaderLength;
+      if (_ReadFile(path) is { } bytes && _IsOurs(bytes) && HistoryCodec.TryNext(bytes, ref offset, out _, out var time))
+        return time;
+    }
+
+    return null;
+  }
+
   /// <summary>The newest frames not older than <paramref name="since"/>, oldest first; a clock set back ends them.</summary>
   public static IReadOnlyList<HistoryFrame> ReadNewest(string directory, HistoryLevel level, long since) {
     var found = new List<HistoryFrame>();

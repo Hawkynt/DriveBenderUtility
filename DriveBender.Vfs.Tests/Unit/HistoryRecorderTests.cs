@@ -118,6 +118,22 @@ public class HistoryRecorderTests {
   }
 
   [Test]
+  [Category("HappyPath")]
+  public void Sample_GivenLoadOnAMember_ThenItsClassesAreRatesAndItsTimesAverages() {
+    static long[] Classes(long upTo1ms) => [.. Enumerable.Range(0, LatencyClasses.Count).Select(i => i == 3 ? upTo1ms : 0)];
+    var sampler = new MeasurementSampler();
+    var first = sampler.Sample(_Snapshot() with { MemberLoad = [new(_DISK, Classes(100), 1000, 0)] }, _NOW, TimeSpan.Zero);
+    _Value(first, HistoryMetric.UnderWay, _DISK).Should().BeNull();
+
+    var frame = sampler.Sample(_Snapshot() with { MemberLoad = [new(_DISK, Classes(150), 11_000, 2500)] }, _NOW.AddSeconds(5), TimeSpan.FromSeconds(5));
+
+    _Value(frame, HistoryMetric.UpTo1ms, _DISK).Should().Be(10);
+    _Value(frame, HistoryMetric.UpTo2ms, _DISK).Should().Be(0, "without the zeros an hour could not be averaged");
+    _Value(frame, HistoryMetric.UnderWay, _DISK).Should().Be(2);
+    _Value(frame, HistoryMetric.HeldBack, _DISK).Should().Be(0.5f);
+  }
+
+  [Test]
   [Category("EdgeCase")]
   public void Sample_GivenAMemberNobodyUsed_ThenItsOldResponseTimeIsNotRepeated() {
     var sampler = new MeasurementSampler();
@@ -197,6 +213,13 @@ public class HistoryRecorderTests {
     query.Subject.Should().Be(_DISK);
     _Parse("member=pool").Subject.Should().Be(HistoryFrame.Pool);
   }
+
+  [TestCase(1_700_000_000L, 1_700_000_000L)]
+  [TestCase(1_798_714_790L, 1_798_714_200L)] // begun ten seconds ago: ten minutes are shown
+  [TestCase(null, 1_798_714_200L)]
+  [Category("Boundary")]
+  public void Request_GivenFromFirst_ThenItBeginsWithTheHistory(long? first, long from)
+    => HistoryRequest.Parse(System.Web.HttpUtility.ParseQueryString("from=first&to=1798714800"), new(_NOW), () => first).From.Should().Be(from);
 
   [TestCase("from=yesterday")]
   [TestCase("from=20&to=10")]

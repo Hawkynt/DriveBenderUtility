@@ -7,6 +7,8 @@ namespace DivisonM.Vfs.History;
 /// The bytes of a frame, little-endian: mark (2), payload length (4), XXH3 of the payload (8), payload.
 /// Payload: time (8), samples (4), subjects (2), then per subject its id (16), readings (1) and per reading
 /// the metric (1) and its mean (4), followed by lowest and highest (4 each) when bit 7 of the metric is set.
+/// Behind them, for each reading that was not in all samples of the frame: its number in the frame (2) and its
+/// samples (4). Versions that do not know this part stop reading before it.
 /// </summary>
 internal static class HistoryCodec {
 
@@ -37,6 +39,13 @@ internal static class HistoryCodec {
         writer.Write(reading.Highest);
       }
     }
+
+    var ordered = subjects.SelectMany(s => s).ToArray();
+    for (var i = 0; i < ordered.Length; ++i)
+      if (ordered[i].Samples > 0) {
+        writer.Write((ushort)i);
+        writer.Write(ordered[i].Samples);
+      }
 
     writer.Flush();
     var bytes = stream.ToArray();
@@ -95,6 +104,10 @@ internal static class HistoryCodec {
         readings.Add(new(subject, (HistoryMetric)(metric & ~_SPREAD), mean, lowest, highest));
       }
     }
+
+    for (; at + 6 <= payload.Length; at += 6)
+      if (BinaryPrimitives.ReadUInt16LittleEndian(payload[at..]) is var index && index < readings.Count)
+        readings[index] = readings[index] with { Samples = BinaryPrimitives.ReadInt32LittleEndian(payload[(at + 2)..]) };
 
     return new(BinaryPrimitives.ReadInt64LittleEndian(payload), BinaryPrimitives.ReadInt32LittleEndian(payload[8..]), readings);
   }

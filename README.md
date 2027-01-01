@@ -919,6 +919,10 @@ below the config root (every 5 s for 3 days, per minute for 30 days, per hour fo
 Its **Overview** says per pool whether anything has to be done: how many files have
 all their copies and which do not, what would be lost if a disk failed and whether
 the rest has room to repair it, which disk gets worse, and when the pool is full.
+Its **Analysis** shows throughput, response time (median and 95th percentile),
+operations, cache hits, temperature and fill level from the last hour to the whole
+history, compares the disks on one scale, names the disk or the limit that holds the
+pool back, marks what was changed, and exports every chart as CSV.
 Its **Alarms** say what is wrong and since when, until it is over or acknowledged,
 and list what was changed, by whom and when: settings with old and new value, members,
 mounts, repairs. Both are kept across restarts; the list can be exported as CSV and

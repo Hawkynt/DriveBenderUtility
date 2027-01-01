@@ -13,10 +13,10 @@ public class DiskTrendTests {
   private static readonly DateTimeOffset _now = new(2026, 12, 31, 12, 0, 0, TimeSpan.Zero);
 
   /// <param name="value">By the days before now.</param>
-  private static HistorySeries _Series(HistoryMetric metric, double days, Func<double, double> value) => new(Guid.NewGuid(), metric, [..
+  private static HistorySeries _Series(HistoryMetric metric, double days, Func<double, double> value, long seconds = 3600) => new(Guid.NewGuid(), metric, [..
     Enumerable.Range(0, (int)(days * 24)).Select(hour => days - hour / 24.0).Select(ago => {
       var v = (float)value(ago);
-      return new HistoryPoint(_now.AddDays(-ago).ToUnixTimeSeconds(), v, v, v);
+      return new HistoryPoint(_now.AddDays(-ago).ToUnixTimeSeconds(), v, v, v, seconds);
     })]);
 
   private static TrendAnswer _Trend(params HistorySeries[] series) => DiskTrend.Of(series, _now);
@@ -42,6 +42,27 @@ public class DiskTrendTests {
   [Category("Boundary")]
   public void Trend_GivenItGotWorseMoreThanAMonthAgo_ThenItNoLongerDoes()
     => _Trend(_Series(HistoryMetric.ReallocatedSectors, 90, ago => ago > 31 ? 0 : 8)).GetsWorse.Should().BeFalse();
+
+  [TestCase(HistoryMetric.UpTo8ms, 1, false)]
+  [TestCase(HistoryMetric.UpTo16ms, 1, true)]
+  [TestCase(HistoryMetric.UpTo16ms, 0.001, false)] // 600 operations in a week say nothing
+  [Category("Boundary")]
+  public void Trend_GivenASlowerWeek_ThenTwoClassesAndAThousandOperationsCount(HistoryMetric slower, double perSecond, bool worse) {
+    var trend = _Trend(
+      _Series(HistoryMetric.UpTo4ms, 40, ago => ago >= 7 ? 1 : 0),
+      _Series(slower, 40, ago => ago >= 7 ? 0 : perSecond));
+
+    trend.Reasons.Should().Equal(worse ? [new TrendReason(HistoryMetric.LatencyMs, 4, 16)] : []);
+    trend.Known.Should().BeFalse("its health was not read");
+  }
+
+  [TestCase(60, false)] // 168 hours with 60 operations each look like 168 * 3600 of them
+  [TestCase(3600, true)]
+  [Category("EdgeCase")]
+  public void Trend_GivenADiskMeasuredForAPartOfEachHour_ThenOnlyItsOwnOperationsCount(long seconds, bool worse)
+    => _Trend(
+      _Series(HistoryMetric.UpTo4ms, 40, ago => ago >= 7 ? 0.05 : 0, seconds),
+      _Series(HistoryMetric.UpTo64ms, 40, ago => ago >= 7 ? 0 : 0.05, seconds)).GetsWorse.Should().Be(worse);
 
   [TestCase(4.9, false)]
   [TestCase(5, true)]

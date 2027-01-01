@@ -2939,10 +2939,18 @@ required 2 copies of '…' are reachable — refusing to acknowledge (minCopiesB
 had made the second copies, all 40 could be written. On a large pool that takes hours. Not looked into further: whether
 the write should make the missing copy itself, and what a file holds after such a failed overwrite.
 
-### Open: a rising response time is not part of a disk's trend yet
+### Open: a program that reserves room for a file first has it written in single bytes (Linux)
 
-`FR-UI-TREND` also asks for it. It needs the operations per response time class in the history, which come with
-the analysis view (#133). Until then the overview judges sectors, media errors, spare, temperature and wear.
+Found while testing the analysis: `File.WriteAllBytes` of .NET, and everything else that calls `posix_fallocate`, asks the
+pool to reserve the size. `FuseAdapter.FAllocate` answers that it cannot, and glibc then writes one byte into every 4 KiB
+(seen with `strace`), each of them an operation on every copy. 1 MiB took 0.07 s to reserve on a RAM disk; on a busy disk
+the copies got about 50 KB/s. Reserving could be answered by growing the file, after the check for free space.
+
+### Resolved: a rising response time was not part of a disk's trend
+
+`FR-UI-TREND` also asks for it, but the history had no operations per response time class. It keeps them since the
+analysis view, so a median that rises by two classes makes a disk "gets worse" in the overview and among the alarms
+(`Trend_GivenASlowerWeek_…`). It takes two weeks of use with the new version until the first answer.
 
 ### Resolved: the health check ignored a folder's own duplication level
 

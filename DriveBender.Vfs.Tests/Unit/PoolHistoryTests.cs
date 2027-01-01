@@ -49,7 +49,7 @@ public class PoolHistoryTests {
     answer.Step.Should().Be(5);
     answer.Series.Should().HaveCount(3);
     answer.Series.Single(s => s.Metric == HistoryMetric.WriteRate).Subject.Should().Be(HistoryFrame.Pool);
-    answer.Series.Single(s => s.Metric == HistoryMetric.WriteRate).Points.Should().Equal(new HistoryPoint(_START, 1234.5f, 1234.5f, 1234.5f));
+    answer.Series.Single(s => s.Metric == HistoryMetric.WriteRate).Points.Should().Equal(new HistoryPoint(_START, 1234.5f, 1234.5f, 1234.5f, 5));
     answer.Series.Single(s => s.Metric == HistoryMetric.Temperature).Subject.Should().Be(_DISK);
     answer.Series.Single(s => s.Metric == HistoryMetric.LatencyMs).Points.Single().Mean.Should().Be(0.25f);
   }
@@ -70,6 +70,27 @@ public class PoolHistoryTests {
 
   [Test]
   [Category("EdgeCase")]
+  public void Condense_GivenAResponseTimeClass_ThenItsExtremesAreNotKept() {
+    var condenser = new Condenser(60);
+    condenser.Add(_Frame(_START, 0, HistoryMetric.UpTo1ms));
+    condenser.Add(_Frame(_START + 5, 10, HistoryMetric.UpTo1ms));
+
+    condenser.Add(_Frame(_START + 60, 0))!.Readings.Should().Equal(Reading.Of(HistoryFrame.Pool, HistoryMetric.UpTo1ms, 5));
+  }
+
+  [Test]
+  [Category("HappyPath")]
+  public void FirstTime_GivenTheFineLevelHasDroppedItsOldest_ThenTheCoarserOneTellsIt() {
+    HistoryReader.FirstTime(this._directory, _SMALL).Should().BeNull();
+    var history = new PoolHistory(this._directory, _SMALL);
+    for (var i = 0; i < 100; ++i)
+      history.Append(_Frame(_START + 5 * i, i));
+
+    HistoryReader.FirstTime(this._directory, _SMALL).Should().Be(_START);
+  }
+
+  [Test]
+  [Category("EdgeCase")]
   public void Condense_GivenUnevenMinutes_ThenEachCountsByItsSamples() {
     var condenser = new Condenser(3600);
     condenser.Add(new(_START, 12, [new(HistoryFrame.Pool, HistoryMetric.ReadRate, 10, 1, 20)]));
@@ -86,6 +107,22 @@ public class PoolHistoryTests {
     condenser.Add(new(_START + 5, 1, []));
 
     condenser.Add(_Frame(_START + 60, 0))!.Readings.Single().Mean.Should().Be(40);
+  }
+
+  [Test]
+  [Category("EdgeCase")]
+  public void Read_GivenAMemberThereForAPartOfTheTime_ThenEveryLevelKnowsForHowLong() {
+    HistoryLevel[] levels = [.. _SMALL, new("1h", 3600, 10, 3, 1 << 20)];
+    var history = new PoolHistory(this._directory, levels);
+    for (var i = 0; i < 1440; ++i) // two hours; the disk is there for 90 s of the first, in two different minutes
+      history.Append(new(_START + 5 * i, 1, i is < 12 or >= 24 and < 30
+        ? [Reading.Of(HistoryFrame.Pool, HistoryMetric.ReadRate, 1), Reading.Of(_DISK, HistoryMetric.ReadRate, i < 12 ? 10 : 40)]
+        : [Reading.Of(HistoryFrame.Pool, HistoryMetric.ReadRate, 1)]));
+
+    var answer = HistoryReader.Read(this._directory, new(_START, _START + 3599, 1), levels);
+
+    answer.Series.Single(s => s.Subject == _DISK).Points.Should().Equal(new HistoryPoint(_START, 20, 10, 40, 90));
+    answer.Series.Single(s => s.Subject == HistoryFrame.Pool).Points.Should().Equal(new HistoryPoint(_START, 1, 1, 1, 3600));
   }
 
   [Test]
@@ -284,12 +321,14 @@ public class PoolHistoryTests {
     var random = new Random(1);
     HistoryMetric[] moving = [HistoryMetric.ReadRate, HistoryMetric.WriteRate, HistoryMetric.LatencyMs, HistoryMetric.BytesFree, HistoryMetric.Operations];
     HistoryMetric[] still = [HistoryMetric.BytesTotal, HistoryMetric.Online, HistoryMetric.Temperature, HistoryMetric.ReallocatedSectors, HistoryMetric.PendingSectors];
+    HistoryMetric[] load = [HistoryMetric.UnderWay, HistoryMetric.HeldBack, .. Enumerable.Range(0, LatencyClasses.Count).Select(LatencyClasses.MetricOf)];
     var history = new PoolHistory(this._directory);
     const int frames = 4320; // one whole segment, six hours; the levels are extrapolated from it
     var watch = Stopwatch.StartNew();
     for (var i = 0; i < frames; ++i)
       history.Append(new(_START + i * 5, 1, [
         .. members.Prepend(HistoryFrame.Pool).SelectMany(m => moving.Select(k => Reading.Of(m, k, random.Next()))),
+        .. members.SelectMany(m => load.Select(k => Reading.Of(m, k, random.Next()))),
         .. members.SelectMany(m => still.Select(k => Reading.Of(m, k, 7))),
       ]));
     watch.Stop();
@@ -303,7 +342,7 @@ public class PoolHistoryTests {
 
     perFrame.Should().BeLessThan(50, "1% of the 5 seconds between two frames");
     var whole = HistoryLevel.All.Sum(l => (double)sizes[l.Name] / (frames * 5 / l.Step) * l.FramesPerSegment * l.Segments);
-    whole.Should().BeLessThan(80_000_000, "all levels full");
+    whole.Should().BeLessThan(130_000_000, "all levels full");
   }
 
 }
