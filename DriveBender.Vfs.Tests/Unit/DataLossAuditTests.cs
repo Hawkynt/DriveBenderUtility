@@ -356,7 +356,7 @@ public class DataLossAuditTests {
     var holder = this._v1.FileExists("doc.bin", false) ? this._v1 : this._v2;
     var other = holder == this._v1 ? this._v2 : this._v1;
     holder.CorruptSilently("doc.bin", false, content => content[100] = 0x42);
-    holder.SetTimestamps("doc.bin", false, null, new DateTime(2027, 1, 1, 0, 0, 0, DateTimeKind.Utc));
+    holder.SetTimestamps("doc.bin", false, null, new DateTime(2099, 1, 1, 0, 0, 0, DateTimeKind.Utc));
 
     Task? write = null;
     other.BeforeOperation = (op, path) => {

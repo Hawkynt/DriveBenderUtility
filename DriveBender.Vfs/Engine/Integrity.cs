@@ -44,6 +44,9 @@ public sealed class ChecksumDatabase(IVolumeIO member) {
   /// the two, and a rename's old key reappears for a file that no longer exists there.
   /// </summary>
   private readonly HashSet<string> _removed = new(PoolPaths.PathComparer);
+
+  /// <summary>What each entry recorded since the last save replaced: if that is still on disk, no other writer knows better.</summary>
+  private readonly Dictionary<string, ChecksumEntry?> _replaced = new(PoolPaths.PathComparer);
   private readonly Lock _lock = new();
 
   public IVolumeIO Member => member;
@@ -101,7 +104,9 @@ public sealed class ChecksumDatabase(IVolumeIO member) {
 
   public void Set(string physicalPath, ChecksumEntry entry) {
     lock (this._lock) {
-      this._Load()[physicalPath] = entry;
+      var entries = this._Load();
+      this._replaced.TryAdd(physicalPath, entries.GetValueOrDefault(physicalPath));
+      entries[physicalPath] = entry;
       this._dirty = true;
     }
   }
@@ -181,6 +186,13 @@ public sealed class ChecksumDatabase(IVolumeIO member) {
     return onDisk;
   }
 
+  /// <summary>
+  /// Whether ours was recorded knowing theirs. The times cannot tell: an older version of a file, restored
+  /// with its time, is the newer state, and losing its record made every scrub accept the same edit again.
+  /// </summary>
+  private bool _IsSuccessor(string key, ChecksumEntry ours, ChecksumEntry theirs)
+    => !ours.Stale && this._replaced.TryGetValue(key, out var before) && before != null && before with { Stale = theirs.Stale } == theirs;
+
   /// <summary>Of two records for one file, the one a scan may believe.</summary>
   private static ChecksumEntry _Better(ChecksumEntry ours, ChecksumEntry theirs) {
     // a trustworthy record beats a flagged one whichever side it came from — a stale entry says
@@ -207,7 +219,7 @@ public sealed class ChecksumDatabase(IVolumeIO member) {
         merged.Remove(key); // never resurrect what this instance deliberately dropped
 
       foreach (var (key, ours) in this._entries)
-        merged[key] = merged.TryGetValue(key, out var theirs) ? _Better(ours, theirs) : ours;
+        merged[key] = !merged.TryGetValue(key, out var theirs) || this._IsSuccessor(key, ours, theirs) ? ours : _Better(ours, theirs);
 
       this._entries = merged;
       var json = JsonSerializer.Serialize(this._entries);
@@ -222,6 +234,7 @@ public sealed class ChecksumDatabase(IVolumeIO member) {
 
         member.AtomicReplace(temp, DbPath, false);
         this._removed.Clear();
+        this._replaced.Clear();
         this._dirty = false;
       } catch (PoolFsException e) {
         DriveBender.Logger($"[Warning]Could not persist checksum DB on '{member.DisplayName}': {e.Message}");

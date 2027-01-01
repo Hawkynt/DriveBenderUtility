@@ -120,13 +120,13 @@ public class IntegrityTests {
 
   [Test]
   [Category("HappyPath")]
-  public void Scrub_GivenExternalEdit_WhenScrubbed_ThenAcceptedAndRePropagated() {
+  public void Scrub_GivenExternalEdit_WhenScrubbed_ThenAcceptedAndRePropagated([Values(1, -1)] int daysFromNow) {
     this._CreateWithContent("doc.txt", [1, 1, 1]);
     var (holder, shadow) = this._PrimaryHolder("doc.txt");
 
-    // edited on another machine: content AND mtime advanced (SAFE-OOB case 2)
+    // edited on another machine, or an older version restored with its time: content AND mtime are others (SAFE-OOB case 2)
     holder.CorruptSilently("doc.txt", shadow, content => content[0] = 42);
-    holder.SetTimestamps("doc.txt", shadow, null, new DateTime(2027, 1, 1, 0, 0, 0, DateTimeKind.Utc));
+    holder.SetTimestamps("doc.txt", shadow, null, DateTime.UtcNow.AddDays(daysFromNow));
 
     var issues = this._fs.RunScrub();
 
@@ -146,9 +146,9 @@ public class IntegrityTests {
     var holder2 = new[] { this._volume1, this._volume2 }.Single(v => v.FileExists("both.txt", true));
 
     holder1.CorruptSilently("both.txt", false, c => c[0] = 11);
-    holder1.SetTimestamps("both.txt", false, null, new DateTime(2027, 1, 2, 0, 0, 0, DateTimeKind.Utc));
+    holder1.SetTimestamps("both.txt", false, null, new DateTime(2099, 1, 2, 0, 0, 0, DateTimeKind.Utc));
     holder2.CorruptSilently("both.txt", true, c => c[0] = 22);
-    holder2.SetTimestamps("both.txt", true, null, new DateTime(2027, 1, 3, 0, 0, 0, DateTimeKind.Utc));
+    holder2.SetTimestamps("both.txt", true, null, new DateTime(2099, 1, 3, 0, 0, 0, DateTimeKind.Utc));
 
     var issues = this._fs.RunScrub();
 
@@ -161,7 +161,7 @@ public class IntegrityTests {
   [Category("EdgeCase")]
   public void Scrub_GivenAmbiguousEqualMtimeDivergence_WhenScrubbed_ThenConservativelyAConflict() {
     this._CreateWithContent("amb.txt", [7]);
-    var sameTime = new DateTime(2027, 2, 1, 0, 0, 0, DateTimeKind.Utc);
+    var sameTime = new DateTime(2099, 2, 1, 0, 0, 0, DateTimeKind.Utc);
     var holder1 = new[] { this._volume1, this._volume2 }.Single(v => v.FileExists("amb.txt", false));
     var holder2 = new[] { this._volume1, this._volume2 }.Single(v => v.FileExists("amb.txt", true));
     holder1.CorruptSilently("amb.txt", false, c => c[0] = 1);
@@ -193,7 +193,7 @@ public class IntegrityTests {
     // the member was used elsewhere while unmounted
     var (holder, shadow) = this._PrimaryHolder("roam.txt");
     holder.CorruptSilently("roam.txt", shadow, c => c[0] = 1);
-    holder.SetTimestamps("roam.txt", shadow, null, new DateTime(2027, 3, 1, 0, 0, 0, DateTimeKind.Utc));
+    holder.SetTimestamps("roam.txt", shadow, null, new DateTime(2099, 3, 1, 0, 0, 0, DateTimeKind.Utc));
 
     var cache = new CacheInstance("i2" + Guid.NewGuid().ToString("N"), new() { Size = "262144", BlockSize = "16", MetadataEntries = 1000, MetadataTtl = "1m" });
     var remounted = new PoolFileSystem(_pool, [new(this._volume1), new(this._volume2)], cache, TestConfig.Resolve("""{ "duplication": 2 }"""));
@@ -241,7 +241,7 @@ public class IntegrityTests {
     var stale = this._volume2;
     stale.CorruptSilently("lag.txt", _ShadowOn(stale, "lag.txt"), c => c[0] = 77);
     stale.SetTimestamps("lag.txt", _ShadowOn(stale, "lag.txt"), null, new DateTime(2025, 1, 1, 0, 0, 0, DateTimeKind.Utc));
-    newer.SetTimestamps("lag.txt", _ShadowOn(newer, "lag.txt"), null, new DateTime(2027, 1, 1, 0, 0, 0, DateTimeKind.Utc));
+    newer.SetTimestamps("lag.txt", _ShadowOn(newer, "lag.txt"), null, new DateTime(2099, 1, 1, 0, 0, 0, DateTimeKind.Utc));
     _QuarantineFailsOn(this._volume1, this._volume2);
 
     var issues = this._fs.RunScrub();
@@ -257,7 +257,7 @@ public class IntegrityTests {
     this._CreateWithContent("doc.txt", [1, 1, 1]);
     var (holder, shadow) = this._PrimaryHolder("doc.txt");
     holder.CorruptSilently("doc.txt", shadow, content => content[0] = 42);
-    holder.SetTimestamps("doc.txt", shadow, null, new DateTime(2027, 1, 1, 0, 0, 0, DateTimeKind.Utc));
+    holder.SetTimestamps("doc.txt", shadow, null, new DateTime(2099, 1, 1, 0, 0, 0, DateTimeKind.Utc));
     var other = new[] { this._volume1, this._volume2 }.Single(v => v != holder);
     _QuarantineFailsOn(other);
 
@@ -288,9 +288,9 @@ public class IntegrityTests {
     volumes.Should().OnlyContain(v => v.FileExists("tri.txt", false) || v.FileExists("tri.txt", true), "duplication 3 puts a copy on each member");
 
     volumes[0].CorruptSilently("tri.txt", _ShadowOn(volumes[0], "tri.txt"), c => c[0] = 11);
-    volumes[0].SetTimestamps("tri.txt", _ShadowOn(volumes[0], "tri.txt"), null, new DateTime(2027, 1, 2, 0, 0, 0, DateTimeKind.Utc));
+    volumes[0].SetTimestamps("tri.txt", _ShadowOn(volumes[0], "tri.txt"), null, new DateTime(2099, 1, 2, 0, 0, 0, DateTimeKind.Utc));
     volumes[1].CorruptSilently("tri.txt", _ShadowOn(volumes[1], "tri.txt"), c => c[0] = 22);
-    volumes[1].SetTimestamps("tri.txt", _ShadowOn(volumes[1], "tri.txt"), null, new DateTime(2027, 1, 3, 0, 0, 0, DateTimeKind.Utc));
+    volumes[1].SetTimestamps("tri.txt", _ShadowOn(volumes[1], "tri.txt"), null, new DateTime(2099, 1, 3, 0, 0, 0, DateTimeKind.Utc));
 
     fs.RunScrub();
 
