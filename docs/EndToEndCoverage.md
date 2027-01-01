@@ -7,9 +7,9 @@ real filesystem driver and a real browser.
 `.trx` results of the Windows and Linux CI jobs. Do not edit it by hand — a hand-kept matrix
 drifts the moment a test is added or starts failing, and then quietly misleads.
 
-Generated from run: [53136022253](https://github.com/Hawkynt/DriveBenderUtility/actions/runs/53136022253).
+Generated from run: [53141336193](https://github.com/Hawkynt/DriveBenderUtility/actions/runs/53141336193).
 
-265 scenarios — 238 passing on at least one target, 1 failing.
+266 scenarios — 240 passing on at least one target, 0 failing.
 
 | Area | Scenario | What it covers | Windows | Linux |
 | --- | --- | --- | :---: | :---: |
@@ -126,6 +126,7 @@ Generated from run: [53136022253](https://github.com/Hawkynt/DriveBenderUtility/
 | MemberLoss | `Eject_GivenAMemberReturnsWhileIoIsInFlight_ThenNothingIsCorruptedOrStalled` | Given AMember Returns While Io Is In Flight , then Nothing Is Corrupted Or Stalled | not run | pass |
 | MemberLoss | `Eject_GivenAMemberVanishesDuringAWrite_ThenTheDataThatWasAcknowledgedIsIntact` | Given AMember Vanishes During AWrite , then The Data That Was Acknowledged Is Intact | not run | pass |
 | MemberLoss | `Eject_GivenEveryMemberIsGone_ThenOperationsFailCleanlyInsteadOfHanging` | Given Every Member Is Gone , then Operations Fail Cleanly Instead Of Hanging | not run | pass |
+| MemberLoss | `Eject_GivenTheMemberReturnsWithoutItsMarker_ThenItStaysAwayUntilTheRemountHealsIt` | A disk comes back wiped, without its marker: nothing is written to the folder while the pool stays mounted, and a remount takes it in again and heals it. | not run | pass |
 | MetadataFidelity | `Heal_GivenTheFileWasOnlyReadThroughTheMount_ThenItsLostCopyIsStillRebuilt` | A file that was only READ since the mount is still healed after its other copy is lost. | not run | pass |
 | MetadataFidelity | `Permissions_GivenAFileIsMadePrivate_ThenItStaysPrivate` | Permissions set on a file in the pool are actually kept, rather than reported as set and discarded. | not run | pass |
 | MetadataFidelity | `Permissions_WhenThePoolCopiesTheFile_ThenTheModeIsCarriedWithIt` | A file's permissions survive a remount and the pool's own duplication of it. | not run | pass |
@@ -133,7 +134,7 @@ Generated from run: [53136022253](https://github.com/Hawkynt/DriveBenderUtility/
 | MetadataFidelity | `Timestamps_GivenAFileIsStamped_ThenTheMountReportsItBack` | A file's modification time survives a write and read back through the mount. | not run | pass |
 | MetadataFidelity | `Timestamps_WhenTheDrainerMovesTheFile_ThenItsModificationTimeIsUnchanged` | The drainer moving a file down a tier does not change its modification time. | not run | pass |
 | MetadataFidelity | `Timestamps_WhenTheHealerDuplicatesTheFile_ThenItsModificationTimeIsUnchanged` | A duplication heal creating a second copy does not change the file's modification time. | not run | pass |
-| MetadataFidelity | `Tree_GivenAWholeTreeIsWritten_ThenItSurvivesRemountAndRebalancingIntact` | A whole tree — empty files, empty folders, block-boundary sizes, deep paths, non-ASCII names — survives a remount and the pool's own rebalancing byte-for-byte and stamp-for-stamp. | not run | **FAIL** |
+| MetadataFidelity | `Tree_GivenAWholeTreeIsWritten_ThenItSurvivesRemountAndRebalancingIntact` | A whole tree — empty files, empty folders, block-boundary sizes, deep paths, non-ASCII names — survives a remount and the pool's own rebalancing byte-for-byte and stamp-for-stamp. | not run | pass |
 | MultiDeviceThroughput | `Scatter_GivenAMirrorAcrossTwoDevices_ThenItReadsFasterThanTheSameMirrorOnOne` | Prices a mirror spread across two independent devices against the same mirror stacked on one. | not run | skipped |
 | MultiDeviceThroughput | `Scatter_GivenATierOnTwoDevices_ThenTheBurstIsSpreadAcrossBoth` | A tier built from two independent devices spreads a write burst across both of them, which is the precondition for combining their throughput at all. | not run | skipped |
 | Overview | `Overview_GivenADiskIsTakenOut_ThenWhatItForetoldIsWhatHappens` | The overview names the file that is on one disk only and the bytes a repair would copy; that disk is pulled, exactly that file cannot be read, and the repair copies as much. | not run | skipped |
