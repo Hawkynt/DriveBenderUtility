@@ -53,6 +53,13 @@ internal sealed class ServeCommand(
   private LatestKnown<IReadOnlyList<DiscoveredPool>> _discovery = null!;
   private readonly MemberSightings _sightings = new();
 
+  /// <summary>The boot services of this machine by their instance; asking systemd takes a process, so never on the way of a frame.</summary>
+  private readonly LatestKnown<IReadOnlyDictionary<string, BootService.Status>> _bootServices = new(
+    () => BootService.IsSupported
+      ? BootService.OfMachine.Installed().ToDictionary(instance => instance, BootService.OfMachine.State)
+      : new Dictionary<string, BootService.Status>(),
+    TimeSpan.FromSeconds(5));
+
   private sealed record DiscoveredPool(PoolRef Pool, PoolHealth Health, IReadOnlyDictionary<Guid, (long free, long total)> MemberSpace);
 
   public int Run(ServeOptions options) {
@@ -242,6 +249,12 @@ internal sealed class ServeCommand(
           break;
         case "/api/pool/mount-target" when request.HttpMethod == "POST":
           this._WriteJson(context, this._SetMountTarget(request));
+          break;
+        case "/api/pool/boot" when request.HttpMethod == "GET":
+          this._WriteJson(context, this._Boot(request));
+          break;
+        case "/api/pool/boot" when request.HttpMethod == "POST":
+          this._WriteJson(context, this._SetBoot(request));
           break;
         case "/api/prereqs":
           this._WriteJson(context, _PrereqPayload(Prerequisites.Check()));
@@ -465,6 +478,7 @@ internal sealed class ServeCommand(
       degraded = health.IsDegraded,
       mounted = mount?.Target,
       configuredTarget = manifest.Mount?.Target,
+      boot = this._BootInShort(pool.PoolId),
       duplication = _DuplicationOf(manifest),
       allowSamePhysical = _AllowSamePhysicalOf(manifest),
       placementStrategy = _PlacementStringOf(manifest, "strategy") ?? "most-free-space",
@@ -1307,12 +1321,112 @@ internal sealed class ServeCommand(
       : "saved — takes effect on the next mount";
   });
 
+  /// <summary>The boot service of a pool for its card: <see langword="null"/> where there cannot be one.</summary>
+  private object? _BootInShort(Guid poolId) {
+    if (!BootService.IsSupported || !this._bootServices.TryRead(out var services))
+      return null;
+
+    services.TryGetValue(poolId.ToString("D"), out var status);
+    return new { status.Installed, status.Enabled, status.Running, status.Failing };
+  }
+
+  private sealed record BootBody(bool Enabled);
+
+  /// <summary>Everything the page shows about mounting a pool at boot, with the commands that do the same (FR-MOUNT-BOOT).</summary>
+  private object _Boot(HttpListenerRequest request) => _Guard(() => {
+    var pool = this._Discover(this._RequirePool(request));
+    var instance = pool.PoolId.ToString("D");
+    var status = BootService.IsSupported ? BootService.OfMachine.State(instance) : default;
+    return new {
+      supported = BootService.IsSupported,
+      unit = BootService.UnitOf(instance),
+      status.Installed, status.Enabled, status.Running, status.Failing,
+      outdated = status.Installed && _IsOutdated(pool.Manifest),
+      target = pool.Manifest.Mount?.Target,
+      secrets = pool.Manifest.Members.Any(MemberSchemes.IsRemoteMember) && !Environment.IsPrivilegedProcess,
+      enableCommand = _ShellCommand(this._BootArguments(pool, true)),
+      disableCommand = _ShellCommand(this._BootArguments(pool, false)),
+    };
+  });
+
+  /// <summary>Whether the service still mounts the pool with settings of before.</summary>
+  private static bool _IsOutdated(PoolManifest manifest) {
+    try {
+      return ManifestSerializer.Parse(File.ReadAllText(Path.Combine(RealHostEnvironment.MachineConfigRoot, "pools", $"{manifest.PoolId:D}.json"))).Version < manifest.Version;
+    } catch (Exception e) when (e is IOException or UnauthorizedAccessException or ManifestException) {
+      return false; // cannot be told from here
+    }
+  }
+
+  private object _SetBoot(HttpListenerRequest request) {
+    (PoolRef Pool, string[] Arguments)? wanted = null;
+    var answer = _Guard(() => {
+      wanted = this._CheckBoot(request);
+      return "";
+    });
+    return wanted is var (pool, arguments) ? this._ChangeBoot(pool, arguments) : answer;
+  }
+
+  private (PoolRef, string[]) _CheckBoot(HttpListenerRequest request) {
+    var enabled = (_ReadBody<BootBody>(request) ?? throw new ManifestException("nothing to set")).Enabled;
+    var pool = this._Discover(this._RequirePool(request));
+    if (!BootService.IsSupported)
+      throw new ManifestException("This machine has no systemd, which a boot service needs.");
+    if (enabled && string.IsNullOrWhiteSpace(pool.Manifest.Mount?.Target))
+      throw new ManifestException("The pool has no mount location. Set one in its settings first.");
+
+    return (pool, this._BootArguments(pool, enabled));
+  }
+
+  private object _ChangeBoot(PoolRef pool, string[] arguments)
+    // somebody has to type a password, which takes as long as it takes
+    => this._StartUnstoppableJob("boot-service", () => {
+      var (exitCode, output) = Environment.IsPrivilegedProcess
+        ? Command.Run(arguments[0], arguments.Skip(1), _PASSWORD_PATIENCE)
+        : Command.Run("pkexec", ["--disable-internal-agent", .. arguments], _PASSWORD_PATIENCE);
+      this._bootServices.Invalidate();
+      if (exitCode == 0)
+        return new { ok = true, result = output };
+
+      // pkexec: 126 for a dialog that was closed, 127 for nobody to ask or no right to; -1 where it is not installed
+      var error = Environment.IsPrivilegedProcess || exitCode is not (-1 or 126 or 127) ? output : "The rights of the administrator were not given.";
+      return (object)new { ok = false, error, command = _ShellCommand(arguments) };
+    }, pool.PoolId.ToString());
+
+  private static readonly TimeSpan _PASSWORD_PATIENCE = TimeSpan.FromMinutes(5);
+
+  /// <summary>The program and its arguments that set up or remove the service of a pool.</summary>
+  private string[] _BootArguments(PoolRef pool, bool enabled) {
+    var executable = Path.Combine(AppContext.BaseDirectory, OperatingSystem.IsWindows() ? "dbmount.exe" : "dbmount");
+    var manifest = Path.GetFullPath(store.RegistryPathFor(pool.PoolId));
+    if (!enabled)
+      return [executable, "uninstall-systemd", "--manifest", pool.PoolId.ToString("D")];
+
+    string[] install = [executable, "install-systemd", "--manifest", File.Exists(manifest) ? manifest : pool.PoolId.ToString("D"), "--enable"];
+    if (!Environment.IsPrivilegedProcess && _UserAndGroup.Value is { } user)
+      install = [.. install, "--owner", user];
+    // one engine per pool: what is mounted here stays so until it is unmounted, and the service takes over at the next boot
+    return mountRegistry.Find(pool.PoolId.ToString()) != null ? install : [.. install, "--now"];
+  }
+
+  /// <summary>Who runs the manager, as uid:gid.</summary>
+  private static readonly Lazy<string?> _UserAndGroup = new(() => {
+    var user = Command.Run("id", ["-u"], TimeSpan.FromSeconds(5));
+    var group = Command.Run("id", ["-g"], TimeSpan.FromSeconds(5));
+    var text = $"{user.Output}:{group.Output}";
+    return SystemdFiles.Owner(text) != null ? text : null;
+  });
+
+  private static string _ShellCommand(IEnumerable<string> arguments)
+    => "sudo " + string.Join(' ', arguments.Select(a => a.All(c => char.IsAsciiLetterOrDigit(c) || "/-_.:=".Contains(c)) ? a : $"'{a.Replace("'", @"'\''")}'"));
+
   /// <summary>Removes a pool from this machine's registry only — data and on-media markers stay.</summary>
   private object _Forget(HttpListenerRequest request) => _Guard(() => {
     var pool = this._Discover(this._RequirePool(request));
     if (mountRegistry.Find(pool.PoolId.ToString()) != null)
       throw new ManifestException("unmount the pool before forgetting it");
 
+    using var engine = this._TakeEngineLock(pool);
     lifecycle.Forget(pool.Manifest);
     return "forgotten";
   });
@@ -1393,23 +1507,35 @@ internal sealed class ServeCommand(
     return "unmounting";
   });
 
+  /// <summary>
+  /// Keeps the pool from being mounted meanwhile, and refuses one that somebody else has mounted: the boot service and
+  /// root's mounts are in a registry this manager does not see (FR-MOUNT-ONE).
+  /// </summary>
+  private IDisposable _TakeEngineLock(PoolRef pool)
+    => mountRegistry.TryAcquireMountLock(pool.PoolId)
+       ?? throw new ManifestException("the pool is mounted by another process, such as its boot service — stop that first");
+
   private object _Delete(HttpListenerRequest request, bool purge) => _Guard(() => {
     var pool = this._Discover(this._RequirePool(request));
     if (mountRegistry.Find(pool.PoolId.ToString()) != null)
       throw new ManifestException("unmount the pool before deleting it");
 
+    var engine = this._TakeEngineLock(pool);
+
     // dropping the manifest is a metadata edit and stays inline; a PURGE recursively erases every
     // member's data and runs for as long as the array is large, so it becomes a job rather than
     // holding the request open for it
-    if (!purge) {
-      lifecycle.Delete(pool.Manifest, purgeData: false);
-      return "deleted";
-    }
+    if (!purge)
+      using (engine) {
+        lifecycle.Delete(pool.Manifest, purgeData: false);
+        return "deleted";
+      }
 
     // a purge that has begun erasing members cannot be meaningfully un-begun — stopping half way
     // would leave the pool in a state neither deleted nor intact, so it is deliberately unstoppable
     return this._StartUnstoppableJob("purge", () => _Guard(() => {
-      lifecycle.Delete(pool.Manifest, purgeData: true);
+      using (engine)
+        lifecycle.Delete(pool.Manifest, purgeData: true);
       return "purged";
     }), pool.PoolId.ToString());
   });

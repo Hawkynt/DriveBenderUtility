@@ -43,9 +43,26 @@ public static class SystemdFiles {
   }
 
   /// <summary>
+  /// The instance that was set up for a pool, which may be gone by now; registers nothing.
+  /// <see langword="null"/> where there is none.
+  /// </summary>
+  public static string? InstalledInstance(string manifest, IHostEnvironment host, ManifestStore store, IPoolProvider provider, Func<string, bool> isInstalled) {
+    string[] candidates;
+    if (host.FileExists(manifest))
+      candidates = [Path.GetFileNameWithoutExtension(manifest), ManifestSerializer.Parse(host.ReadAllText(manifest)).PoolId.ToString("D")];
+    else if (Guid.TryParse(manifest, out var id))
+      candidates = [id.ToString("D")];
+    else
+      candidates = [manifest, .. provider.Discover().Where(p => p.Name.Equals(manifest, StringComparison.OrdinalIgnoreCase)).Select(p => p.PoolId.ToString("D"))];
+
+    return candidates.FirstOrDefault(name => _IsPlain(name) && isInstalled(name));
+  }
+
+  /// <summary>
   /// The setting of one instance: the unit is shared by all pools, who owns the files is not.
   /// </summary>
-  public static string OwnerSetting((uint Uid, uint Gid) owner) => $"[Service]\nEnvironment=\"DBMOUNT_OPTIONS=--owner {owner.Uid}:{owner.Gid}\"\n";
+  public static string OwnerSetting((uint Uid, uint Gid)? owner)
+    => owner is var (uid, gid) ? $"[Service]\nEnvironment=\"DBMOUNT_OPTIONS=--owner {uid}:{gid}\"\n" : "# the files are root's\n";
 
   /// <summary>Reads <c>uid:gid</c>; <see langword="null"/> where a text is none.</summary>
   public static (uint Uid, uint Gid)? Owner(string? text)
@@ -55,8 +72,13 @@ public static class SystemdFiles {
     => uint.TryParse(text, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var id) && id != uint.MaxValue ? id : null;
 
   private static string _InRegistry(PoolManifest manifest, IHostEnvironment host, ManifestStore store) {
-    if (!host.FileExists(store.RegistryPathFor(manifest.PoolId)))
-      store.Save(manifest);
+    var registered = store.RegistryPathFor(manifest.PoolId);
+    if (manifest.IsVirtual)
+      store.Save(manifest); // found on the disks: this is its first manifest
+    else if (!host.FileExists(registered) || ManifestSerializer.Parse(host.ReadAllText(registered)).Version < manifest.Version) {
+      host.CreateDirectory(store.RegistryDirectory);
+      host.WriteAllTextAtomic(registered, ManifestSerializer.Write(manifest)); // with its version: counted up, it would hide the next change
+    }
 
     return manifest.PoolId.ToString("D");
   }

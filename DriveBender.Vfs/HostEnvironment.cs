@@ -200,18 +200,23 @@ public sealed class RealHostEnvironment : IHostEnvironment {
       if (OperatingSystem.IsWindows())
         return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "DriveBenderUtility");
 
-      // machine-wide when root (or already provisioned writable); per-user XDG fallback otherwise
-      const string machineRoot = "/etc/drivebenderutility";
-      if (Directory.Exists(machineRoot) || Environment.IsPrivilegedProcess)
-        return machineRoot;
+      if (Environment.IsPrivilegedProcess)
+        return MachineConfigRoot;
 
       var xdg = Environment.GetEnvironmentVariable("XDG_CONFIG_HOME");
       var baseDir = string.IsNullOrEmpty(xdg)
         ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".config")
         : xdg;
-      return Path.Combine(baseDir, "drivebenderutility");
+      var own = Path.Combine(baseDir, "drivebenderutility");
+
+      // The machine's serves a user without pools of their own, to look at. Once a user has some it must not take their
+      // place: root creates it with the first boot service, and all of the user's pools would be gone from the dashboard.
+      return Directory.Exists(MachineConfigRoot) && !Directory.Exists(Path.Combine(own, "pools")) ? MachineConfigRoot : own;
     }
   }
+
+  /// <summary>Where root's registry and with it the boot service's is on Linux.</summary>
+  public const string MachineConfigRoot = "/etc/drivebenderutility";
 
   /// <summary>The environment variable that overrides <see cref="ConfigRoot"/>.</summary>
   public const string ConfigRootVariable = "DBMOUNT_CONFIG_ROOT";

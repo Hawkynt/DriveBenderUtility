@@ -1030,8 +1030,35 @@ every invocation path resolves to `(manifest, target)`:
   /etc/drivebenderutility/pools/media.json  /mnt/media  fuse.drivebender  defaults,_netdev,allow_other  0 0
   ```
   The device field is the **manifest path**; options pass through to the FUSE
-  adapter. `_netdev` for pools with remote members. A **`systemd`** unit template
-  is also provided for non-fstab setups.
+  adapter. `_netdev` for pools with remote members. The helper answers once the pool is
+  there; a pool that cannot mount is an error with its reason as soon as `dbmount` gives
+  up, and one that is not there after 90 s is stopped and is an error too. `umount` ends the
+  process, which flushes first.
+- **Linux — boot service** (`FR-MOUNT-BOOT`, Must): `dbmount install-systemd --manifest …
+  [--owner uid:gid] [--enable] [--now]` sets up an instance of the unit `drivebender-pool@`
+  for a pool, `dbmount uninstall-systemd --manifest …` takes it away: the instance is stopped
+  and disabled and its settings are removed. The shared unit goes with the last pool, the
+  helper as well unless `/etc/fstab` still names a pool. Files and the pool's registration
+  stay. The service reads the registry of the machine (`/etc/drivebenderutility`); a pool of a
+  user is copied there, and setting it up again takes over newer settings.
+- **Whose files** (`FR-MOUNT-OWNER`, Must): with `--owner uid:gid` the pool shows all files as
+  that user's, and files and folders it creates or writes belong to that user on every member
+  disk that knows owners. A disk that knows none (FAT, a share) is used as it is. Nothing
+  outside the member's folder changes its owner, also where a link leads out of it.
+- **One engine per pool** (`FR-MOUNT-ONE`, Must): a pool is mounted once per machine, whichever
+  user and registry mount it: what the boot service has mounted, no user mounts again.
+
+| requirement | given | when | then |
+|---|---|---|---|
+| `FR-MOUNT-BOOT` | an installed service | `uninstall-systemd` | stopped, disabled, settings gone; unit and helper go with the last pool |
+| `FR-MOUNT-BOOT` | a service that does not stop | `uninstall-systemd` | an error, and nothing is removed |
+| `FR-MOUNT-BOOT` | a dashboard of a normal user | "mount at boot" is switched on | it asks for the rights (pkexec); where that is not possible it shows the command |
+| `FR-MOUNT-BOOT` | a pool the service has mounted | the dashboard is opened | the pool's card says so, and offers the service instead of "Mount" |
+| `FR-MOUNT-OWNER` | `--owner 1000:1000` | that user writes a file in a new folder | both belong to 1000:1000 on every member disk |
+| `FR-MOUNT-OWNER` | a link in a member folder that leads out of it | a file is written through it | the file there keeps its owner |
+| `FR-MOUNT-ONE` | a pool mounted by root | a user mounts the same pool from their own registry | refused |
+| `FR-MOUNT-FSTAB` | the line in `/etc/fstab` | `mount -a`, later `umount` | mounted; then the process ends and the files are on the disks |
+| `FR-MOUNT-FSTAB` | a pool that cannot mount | `mount` | an error with the reason, without waiting for the limit |
 - **Auto-remount** (Should): on removable/UNC member reappearance the service can
   auto-(re)mount pools flagged `automount: true`.
 
@@ -1089,7 +1116,8 @@ parallel settings store.
     coalesced** event feed (rate-limited server-side); it never asks the engine to
     enumerate the whole pool per frame, and rendering degrades to aggregate flows
     when activity is very high, so visualisation never perturbs I/O.
-- **Mount controls** — mount/unmount, set automount, install service/systemd unit,
+- **Mount controls** — mount/unmount, set automount, install service/systemd unit
+  (`FR-MOUNT-BOOT`; whether it is set up, runs or fails is shown),
   copy the equivalent CLI command / fstab line for scripting.
 - **UX bar** (`NFR-UI-UX`, Must): responsive, keyboard-navigable, light/dark
   themes, accessible (screen-reader labels, sufficient contrast), consistent on

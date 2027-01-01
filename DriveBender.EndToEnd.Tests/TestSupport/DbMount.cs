@@ -163,16 +163,15 @@ public static class DbMount {
       if (OperatingSystem.IsWindows())
         return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "DriveBenderUtility", "pools");
 
-      const string machineRoot = "/etc/drivebenderutility";
-      if (Directory.Exists(machineRoot))
-        return Path.Combine(machineRoot, "pools");
-
       var xdg = Environment.GetEnvironmentVariable("XDG_CONFIG_HOME");
       var baseDir = string.IsNullOrEmpty(xdg)
         ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".config")
         : xdg;
 
-      return Path.Combine(baseDir, "drivebenderutility", "pools");
+      // as RealHostEnvironment.ConfigRoot decides
+      const string machineRoot = "/etc/drivebenderutility";
+      var own = Path.Combine(baseDir, "drivebenderutility", "pools");
+      return Environment.IsPrivilegedProcess || (Directory.Exists(machineRoot) && !Directory.Exists(own)) ? Path.Combine(machineRoot, "pools") : own;
     }
   }
 

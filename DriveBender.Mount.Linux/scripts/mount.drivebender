@@ -5,7 +5,7 @@
 #   mount.drivebender <manifest.json|poolId|poolName> <mountpoint> [-o options]
 #
 # fstab example:
-#   /etc/drivebenderutility/pools/media.json  /mnt/media  fuse.drivebender  defaults,_netdev,allow_other  0 0
+#   /etc/drivebenderutility/pools/media.json  /mnt/media  fuse.drivebender  defaults,_netdev  0 0
 #
 # Options handled here: ro (read-only), uid= and gid= (whose files the pool shows); others are ignored.
 # Install: copy to /sbin/mount.drivebender (and symlink /sbin/mount.fuse.drivebender), chmod 0755.
@@ -14,7 +14,7 @@ set -e
 
 MANIFEST="$1"
 TARGET="$2"
-shift 2 || true
+shift 2 || { echo "usage: mount.drivebender <manifest> <mountpoint> [-o options]" >&2; exit 1; }
 
 READONLY=""
 OWNER=""
@@ -27,29 +27,52 @@ while [ $# -gt 0 ]; do
       OWNER_UID=$(printf %s "$2" | tr , '\n' | sed -n 's/^uid=//p')
       OWNER_GID=$(printf %s "$2" | tr , '\n' | sed -n 's/^gid=//p')
       if [ -n "$OWNER_UID$OWNER_GID" ]; then OWNER="--owner ${OWNER_UID:-0}:${OWNER_GID:-0}"; fi
-      shift 2
-      ;;
-    *)
       shift
       ;;
+    -f) exit 0 ;; # mount --fake
   esac
+  shift || break
 done
 
 DBMOUNT="${DBMOUNT:-dbmount}"
 command -v "$DBMOUNT" >/dev/null 2>&1 || DBMOUNT=/opt/drivebenderutility/dbmount
 
-# mount(8) expects the helper to return once the filesystem is up: run detached,
-# dbmount itself stays attached to the FUSE session and flushes on unmount.
-"$DBMOUNT" mount --manifest "$MANIFEST" --target "$TARGET" $READONLY $OWNER &
+fail() { echo "mount.drivebender: $1" >&2; exit 32; } # what mount(8) calls "mount failure"
 
-# wait until the mountpoint is live (or the mounter died)
-for _ in $(seq 1 50); do
-  if grep -q " $TARGET fuse.drivebender" /proc/mounts 2>/dev/null || mountpoint -q "$TARGET" 2>/dev/null; then
-    exit 0
+if mountpoint -q "$TARGET" 2>/dev/null; then fail "something is already mounted at '$TARGET'"; fi
+
+# What dbmount writes goes to the system's log for as long as it runs, and until the pool is up to a file as well, for
+# the reason of a failure. None of it may hold mount's own output open: whoever reads that would wait for the unmount.
+WORK=$(mktemp -d)
+trap 'rm -rf "$WORK"' EXIT
+mkfifo "$WORK/pipe"
+: >"$WORK/log"
+(
+  trap '' INT HUP
+  exec <"$WORK/pipe" >/dev/null 2>&1
+  while IFS= read -r line; do
+    if [ -e "$WORK/log" ]; then printf '%s\n' "$line" >>"$WORK/log"; fi
+    printf '%s\n' "$line"
+  done | if command -v logger >/dev/null; then logger -t drivebender; else cat; fi
+) &
+READER=$!
+
+# mount(8) expects the helper to return once the filesystem is up: dbmount runs on by itself, serves the pool and
+# flushes on unmount. A session of its own keeps a Ctrl+C in this terminal away from it.
+setsid "$DBMOUNT" mount --manifest "$MANIFEST" --target "$TARGET" $READONLY $OWNER </dev/null >"$WORK/pipe" 2>&1 &
+POOL=$!
+
+LIMIT=90 # seconds, as systemd gives a mount
+END=$(($(date +%s) + LIMIT))
+while kill -0 "$POOL" 2>/dev/null; do
+  if mountpoint -q "$TARGET" 2>/dev/null; then exit 0; fi
+  if [ "$(date +%s)" -ge "$END" ]; then
+    kill "$POOL" 2>/dev/null || true
+    fail "'$TARGET' did not come up within $LIMIT s"
   fi
-  kill -0 $! 2>/dev/null || exit 1
   sleep 0.2
 done
 
-echo "mount.drivebender: timeout waiting for '$TARGET' to come up" >&2
-exit 1
+wait "$READER" || true # until the last line is in the file
+REASON=$(grep -v '^! ' "$WORK/log" | tail -n 3)
+fail "${REASON:-dbmount ended before '$TARGET' came up}"
