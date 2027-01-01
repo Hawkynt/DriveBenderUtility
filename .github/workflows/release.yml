@@ -1,0 +1,110 @@
+name: Release
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+# Force JavaScript-based actions to run on Node 24 instead of the deprecated Node 20 ahead of
+# the 2026-06-16 hard cutover, until we bump each action to a Node-24-native major version.
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: 'true'
+
+jobs:
+  test:
+    uses: ./.github/workflows/ci.yml
+
+  version:
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - id: v
+        run: echo "version=$(perl .github/workflows/scripts/version.pl)" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: version
+    uses: ./.github/workflows/_build.yml
+    with:
+      version: ${{ needs.version.outputs.version }}
+      release-kind: release
+      changelog-flag: --release v${{ needs.version.outputs.version }}
+
+  nuget:
+    needs: version
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      # Lets the job mint the short-lived OIDC token that nuget.org's Trusted Publishing exchanges
+      # for a one-hour API key. Without it the login step cannot mint a token and the push falls
+      # back to the stored NUGET_TOKEN.
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: |
+            10.x
+            11.x
+
+      # The cloud storage library is platform-agnostic (.NET Standard 2.0 up to net11.0, .NET Framework
+      # through reference packages), so it packs and
+      # ships from the Linux runner independently of the Windows release artifacts.
+      - name: Pack Hawkynt.CloudStorage
+        run: >
+          dotnet pack Hawkynt.CloudStorage/Hawkynt.CloudStorage.csproj
+          -c Release
+          -p:Version=${{ needs.version.outputs.version }}
+          -p:PackageVersion=${{ needs.version.outputs.version }}
+          --output nupkg
+
+      - name: Publish to NuGet.org (Trusted Publishing + acceptance check)
+        uses: Hawkynt/RepositoryTemplate/nuget-publish@v1
+        with:
+          packages-path: nupkg
+          user: ${{ secrets.NUGET_USER }}
+          nuget-token: ${{ secrets.NUGET_TOKEN }}
+
+  publish:
+    # Also waits on nuget: a release tagged v<version> whose package never reached nuget.org is a
+    # release in name only, and until now a failed or rejected push still produced a green release.
+    needs: [version, build, nuget]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/download-artifact@v4
+        with: { name: "${{ needs.build.outputs.console-artifact }}", path: dist }
+      - uses: actions/download-artifact@v4
+        with: { name: "${{ needs.build.outputs.ui-artifact }}",      path: dist }
+
+      # Notes = a short curated header + the commit-prefix changelog (+ - * # !),
+      # NOT GitHub's PR-based "What's Changed".
+      - name: Compose release notes
+        env:
+          V: ${{ needs.version.outputs.version }}
+        run: |
+          node .github/workflows/scripts/update-changelog.mjs --release "v$V" --notes CHANGES.md
+          echo "## DriveBenderUtility v$V" > RELEASE_NOTES.md
+          echo >> RELEASE_NOTES.md
+          cat CHANGES.md >> RELEASE_NOTES.md
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ needs.version.outputs.version }}
+          name: v${{ needs.version.outputs.version }}
+          files: dist/*.zip
+          body_path: RELEASE_NOTES.md
