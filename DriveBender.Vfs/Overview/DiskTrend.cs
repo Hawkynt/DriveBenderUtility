@@ -19,6 +19,7 @@ public static class DiskTrend {
   private const int _MONTH = 30, _WEEK = 7, _FIVE_WEEKS = 35;
   private const int _MIN_WEAR_DAYS = 14;
   private const double _WARMER = 5;
+  private const int _SLOWER_CLASSES = 2, _MIN_OPERATIONS = 1000;
   private const long _DAY = 86_400;
 
   private static readonly HistoryMetric[] _GROWING = [HistoryMetric.ReallocatedSectors, HistoryMetric.PendingSectors, HistoryMetric.MediaErrors];
@@ -41,10 +42,22 @@ public static class DiskTrend {
     if (Hours(week) >= 24 && Hours(before) >= 7 * 24 && week.Average(p => (double)p.Mean) is var warm && before.Average(p => (double)p.Mean) is var cool && warm - cool >= _WARMER)
       reasons.Add(new(HistoryMetric.Temperature, cool, warm));
 
+    if (MedianOf(0, _WEEK) is { } median && MedianOf(_WEEK, _FIVE_WEEKS) is { } earlier && median >= earlier + _SLOWER_CLASSES)
+      reasons.Add(new(HistoryMetric.LatencyMs, LatencyClasses.BoundOf(earlier), LatencyClasses.BoundOf(median)));
+
     HistoryMetric[] health = [.. _GROWING, HistoryMetric.SparePercent, HistoryMetric.WearUsedPercent, HistoryMetric.Temperature];
     return new(health.Any(m => Since(m, _MONTH).Length > 0), reasons, WornOut());
 
     HistoryPoint[] Since(HistoryMetric metric, int days) => points.TryGetValue(metric, out var all) ? [.. all.Where(p => p.Time > today - days * _DAY)] : [];
+
+    int? MedianOf(int fromDays, int toDays) {
+      var operations = new double[LatencyClasses.Count];
+      for (var i = 0; i < operations.Length; ++i)
+        if (points.TryGetValue(LatencyClasses.MetricOf(i), out var all))
+          operations[i] = all.Where(p => p.Time > today - toDays * _DAY && p.Time <= today - fromDays * _DAY).Sum(p => (double)p.Mean) * 3600;
+
+      return operations.Sum() >= _MIN_OPERATIONS ? LatencyClasses.Percentile(operations, 0.5) : null;
+    }
 
     static int Hours(HistoryPoint[] measured) => measured.Select(p => p.Time / 3600).Distinct().Count();
 

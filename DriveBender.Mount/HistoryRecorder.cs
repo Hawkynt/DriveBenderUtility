@@ -54,6 +54,16 @@ public sealed class MeasurementSampler {
           Value(id, HistoryMetric.LatencyMs, latency.AvgMs);
       }
 
+      // zeros included: how many operations a class had over an hour needs the seconds in which it had none
+      if (now.MemberLoad.FirstOrDefault(l => l.MemberId == id) is { } load
+          && last?.MemberLoad.FirstOrDefault(l => l.MemberId == id) is { } loadBefore) {
+        for (var i = 0; i < LatencyClasses.Count; ++i)
+          Rate(id, LatencyClasses.MetricOf(i), load.Classes[i], loadBefore.Classes[i]);
+
+        Value(id, HistoryMetric.UnderWay, Math.Max(0, load.UnderWayMs - loadBefore.UnderWayMs) / (seconds * 1000));
+        Value(id, HistoryMetric.HeldBack, Math.Max(0, load.HeldBackMs - loadBefore.HeldBackMs) / (seconds * 1000));
+      }
+
       if (now.MemberHealth.FirstOrDefault(h => h.MemberId == id) is not { } health)
         continue;
 

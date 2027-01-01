@@ -182,9 +182,23 @@ public sealed class VolumeQueues {
       wait = cap;
 
     this._RecordWait(volume.MemberId, wait);
-    if (wait > TimeSpan.Zero)
+    if (wait <= TimeSpan.Zero)
+      return;
+
+    var heldBack = this._heldBack.GetOrAdd(volume.MemberId, _ => new());
+    heldBack.Enter();
+    try {
       Thread.Sleep(wait);
+    } finally {
+      heldBack.Leave();
+    }
   }
+
+  private readonly ConcurrentDictionary<Guid, OccupancyMeter> _heldBack = new();
+
+  /// <summary>Time operations have waited because of the member's limits, each counted for itself; never starts over.</summary>
+  public TimeSpan TimeHeldBack(Guid memberId)
+    => this._heldBack.TryGetValue(memberId, out var meter) ? meter.Total : TimeSpan.Zero;
 
   /// <summary>
   /// What a member's rate limit is currently costing per operation, as a decaying average in

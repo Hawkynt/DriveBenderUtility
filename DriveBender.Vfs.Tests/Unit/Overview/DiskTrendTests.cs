@@ -43,6 +43,19 @@ public class DiskTrendTests {
   public void Trend_GivenItGotWorseMoreThanAMonthAgo_ThenItNoLongerDoes()
     => _Trend(_Series(HistoryMetric.ReallocatedSectors, 90, ago => ago > 31 ? 0 : 8)).GetsWorse.Should().BeFalse();
 
+  [TestCase(HistoryMetric.UpTo8ms, 1, false)]
+  [TestCase(HistoryMetric.UpTo16ms, 1, true)]
+  [TestCase(HistoryMetric.UpTo16ms, 0.001, false)] // 600 operations in a week say nothing
+  [Category("Boundary")]
+  public void Trend_GivenASlowerWeek_ThenTwoClassesAndAThousandOperationsCount(HistoryMetric slower, double perSecond, bool worse) {
+    var trend = _Trend(
+      _Series(HistoryMetric.UpTo4ms, 40, ago => ago >= 7 ? 1 : 0),
+      _Series(slower, 40, ago => ago >= 7 ? 0 : perSecond));
+
+    trend.Reasons.Should().Equal(worse ? [new TrendReason(HistoryMetric.LatencyMs, 4, 16)] : []);
+    trend.Known.Should().BeFalse("its health was not read");
+  }
+
   [TestCase(4.9, false)]
   [TestCase(5, true)]
   [Category("Boundary")]

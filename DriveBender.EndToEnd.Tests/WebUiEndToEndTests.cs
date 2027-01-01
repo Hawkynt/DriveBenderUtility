@@ -177,6 +177,92 @@ public class WebUiEndToEndTests {
     }
   }
 
+  /// <summary>Two disks over four times, the second one away for a while and with a name that must not become markup.</summary>
+  private const string _ANALYSIS = """
+    {"ok":true,"result":{"from":1798700000,"to":1798703600,"stepSeconds":60,"times":[1798700040,1798700100,1798700160,1798703400],
+      "pool":{"readRate":{"mean":[1048576.5,2048,null,0],"lowest":[1000,2048,null,0],"highest":[2097152,2048,null,0]},
+              "writeRate":{"mean":[10,20,null,30],"lowest":[10,20,null,30],"highest":[10,20,null,30]},
+              "median":{"mean":[0.5,1,null,null]},"percentile95":{"mean":[8,2048,null,null]}},
+      "members":[
+        {"id":"a","name":"fast","former":false,"lines":{"median":{"mean":[0.125,0.125,null,0.25]},"percentile95":{"mean":[0.25,0.25,null,0.25]}}},
+        {"id":"b","name":"<img src=x onerror=boom()>, \"old\"","former":true,"lines":{"median":{"mean":[64,null,null,null]},"percentile95":{"mean":[1024,null,null,null]}}}],
+      "bottleneck":{"kind":"limit","members":["b"],"underWay":0.25,"heldBack":3.5,"share":0.9},"moreMarks":false,
+      "marks":[{"utc":"2026-12-31T06:55:00Z","kind":"memberLost","member":"<b>gone</b>","memberId":"b"}]}}
+    """;
+
+  [Test]
+  [Category("HappyPath")]
+  [Description("The analysis in a German browser: another period is asked for, a chart is read with the keyboard alone, the disks are compared on one scale, and the exported CSV holds exactly what the chart shows.")]
+  public async Task Analysis_WhenUsed_ThenPeriodComparisonKeyboardAndExportWork() {
+    await using var context = await this._browser.NewContextAsync(new() { Locale = "de-DE" });
+    var page = await context.NewPageAsync();
+    var errors = new List<string>();
+    page.PageError += (_, error) => errors.Add(error);
+    page.Console += (_, message) => { if (message.Type == "error") errors.Add(message.Text); };
+    var asked = new System.Collections.Concurrent.ConcurrentQueue<System.Collections.Specialized.NameValueCollection>();
+    await page.RouteAsync("**/api/pool/analysis?*", route => {
+      asked.Enqueue(System.Web.HttpUtility.ParseQueryString(new Uri(route.Request.Url).Query));
+      return route.FulfillAsync(new() { ContentType = "application/json", Body = _ANALYSIS });
+    });
+    await page.GotoAsync($"{this._daemon.BaseAddress}?token={this._daemon.Token}#analysis", new() { WaitUntil = WaitUntilState.DOMContentLoaded });
+    var panel = page.Locator("#analysis .an");
+    await Assertions.Expect(panel).ToContainTextAsync("The limit set for <img src=x onerror=boom()>, \"old\" holds the pool back", new() { Timeout = 30_000 });
+
+    // the period
+    long Span() => long.Parse(asked.Last()["to"]!) - long.Parse(asked.Last()["from"]!);
+    Span().Should().Be(86400);
+    var hour = page.GetByRole(AriaRole.Button, new() { Name = "1 hour", Exact = true });
+    await hour.FocusAsync();
+    await page.Keyboard.PressAsync("Enter");
+    await Assertions.Expect(hour).ToHaveAttributeAsync("aria-pressed", "true");
+    await Assertions.Expect(panel).Not.ToHaveClassAsync("ov an loading");
+    Span().Should().Be(3600);
+    var until = long.Parse(asked.Last()["to"]!);
+    await page.GetByRole(AriaRole.Button, new() { Name = "Earlier" }).ClickAsync();
+    await Assertions.Expect(page.GetByRole(AriaRole.Button, new() { Name = "Now", Exact = true })).ToBeEnabledAsync();
+    await Assertions.Expect(panel).Not.ToHaveClassAsync("ov an loading");
+    long.Parse(asked.Last()["to"]!).Should().BeCloseTo(until - 3600, 30);
+    await page.GetByRole(AriaRole.Button, new() { Name = "All", Exact = true }).ClickAsync();
+    await Assertions.Expect(panel).Not.ToHaveClassAsync("ov an loading");
+    asked.Last()["from"].Should().Be("first");
+
+    // a chart by keyboard: every point is said, the gap as well
+    var throughput = page.GetByRole(AriaRole.Slider, new() { Name = "Throughput", Exact = true });
+    await page.Keyboard.PressAsync("Tab"); // from "All" on, so that the focus is one of the keyboard
+    await throughput.FocusAsync();
+    await page.Keyboard.PressAsync("Home");
+    await Assertions.Expect(throughput).ToHaveAttributeAsync("aria-valuetext", new System.Text.RegularExpressions.Regex("1\\.0 MiB/s Read 1000 B/s to 2\\.0 MiB/s, 10 B/s Written"));
+    await page.Keyboard.PressAsync("ArrowRight");
+    await page.Keyboard.PressAsync("ArrowRight");
+    await Assertions.Expect(throughput).ToHaveAttributeAsync("aria-valuetext", new System.Text.RegularExpressions.Regex("not known Read, not known Written"));
+    (await throughput.Locator("> svg path.line.one").GetAttributeAsync("d"))!.Count(c => c == 'M').Should().Be(1, "the gap is not bridged");
+    await Assertions.Expect(throughput.Locator("> svg circle.one")).ToHaveCountAsync(1);
+
+    await panel.Locator("[data-part=pool] .an-plot").Nth(1).HoverAsync(); // two tips would speak of different times
+    await Assertions.Expect(panel.Locator(".an-tip:visible")).ToHaveCountAsync(1);
+
+    // the disks
+    await panel.Locator("#an-compared").SelectOptionAsync("response");
+    var disks = panel.Locator("[data-part=disks] .an-chart");
+    await Assertions.Expect(disks).ToHaveCountAsync(2);
+    await Assertions.Expect(disks.Nth(1).Locator("h3")).ToContainTextAsync("<img src=x onerror=boom()>, \"old\" (no longer in the pool)");
+    async Task<string> Scale(int disk) => string.Join(' ', await disks.Nth(disk).Locator(".an-plot > svg text[text-anchor=end]").AllTextContentsAsync());
+    (await Scale(0)).Should().Be(await Scale(1)).And.NotBeEmpty();
+    await Assertions.Expect(disks.Nth(0).Locator("line.flag")).ToHaveCountAsync(0); // the other disk was lost
+    await Assertions.Expect(disks.Nth(1).Locator("line.flag.bad")).ToHaveCountAsync(1);
+
+    // the export
+    async Task<string> Export(ILocator button) => await File.ReadAllTextAsync(await (await page.RunAndWaitForDownloadAsync(() => button.ClickAsync())).PathAsync());
+    (await Export(panel.Locator("[data-part=pool] [data-act=csv]").First)).Should().Be(
+      "time (UTC),read (bytes/s),\"read, lowest (bytes/s)\",\"read, highest (bytes/s)\",written (bytes/s),\"written, lowest (bytes/s)\",\"written, highest (bytes/s)\"\r\n"
+      + "2026-12-31T06:54:00Z,1048576.5,1000,2097152,10,10,10\r\n2026-12-31T06:55:00Z,2048,2048,2048,20,20,20\r\n2026-12-31T06:56:00Z,,,,,,\r\n2026-12-31T07:50:00Z,0,0,0,30,30,30\r\n");
+    (await Export(panel.Locator(".al-head [data-act=csv]"))).Split("\r\n")[1].Should().Be("2026-12-31T06:54:00Z,0.125,0.25,64,1024");
+
+    await panel.Locator(".al-head [data-act=table]").ClickAsync();
+    await Assertions.Expect(page.Locator("#modal-root tbody tr")).ToHaveCountAsync(4);
+    errors.Should().BeEmpty();
+  }
+
   [Test]
   [Category("Exception")]
   public async Task Settings_GivenJsonNestedTooDeeply_WhenSaved_ThenTheDialogSaysSoAndStaysOpen() {

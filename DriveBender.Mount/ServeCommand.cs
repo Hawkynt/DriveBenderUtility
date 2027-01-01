@@ -5,6 +5,7 @@ using System.Text.Json;
 using DivisonM.Backends;
 using DivisonM.Vfs;
 using DivisonM.Vfs.Alarms;
+using DivisonM.Vfs.Analysis;
 using DivisonM.Vfs.Changes;
 using DivisonM.Vfs.History;
 using DivisonM.Vfs.Overview;
@@ -207,6 +208,9 @@ internal sealed class ServeCommand(
           break;
         case "/api/pool/history" when request.HttpMethod == "GET":
           this._WriteRawJson(context, JsonSerializer.Serialize(this._History(request), _Json)); // reading changes nothing: no new drive walk
+          break;
+        case "/api/pool/analysis" when request.HttpMethod == "GET":
+          this._WriteRawJson(context, JsonSerializer.Serialize(this._Analysis(request), _Json));
           break;
         case "/api/pool/overview" when request.HttpMethod == "GET":
           this._WriteRawJson(context, JsonSerializer.Serialize(this._Overview(request), _Json));
@@ -1103,6 +1107,52 @@ internal sealed class ServeCommand(
         points = s.Points.Select(p => new double[] { p.Time, p.Mean, p.Lowest, p.Highest }).ToArray(),
       }).ToArray(),
     };
+  });
+
+  /// <summary>The changes that are marked in the charts.</summary>
+  private static readonly HashSet<ChangeKind> _MARKED = [
+    ChangeKind.Setting, ChangeKind.Role, ChangeKind.Limit, ChangeKind.MemberAdded, ChangeKind.MemberRemoved, ChangeKind.MemberReplaced,
+    ChangeKind.MemberLost, ChangeKind.MemberReturned, ChangeKind.Repaired, ChangeKind.RepairFailed,
+  ];
+
+  private const int _MAX_MARKS = 1000;
+
+  /// <summary>The charts of a period: the same times for every line, what was changed meanwhile, and the bottleneck (FR-UI-CHARTS).</summary>
+  private object _Analysis(HttpListenerRequest request) => _Guard(() => {
+    var pool = this._Discover(this._RequirePool(request));
+    var directory = PoolHistory.DirectoryOf(host.ConfigRoot, pool.PoolId);
+    var query = HistoryRequest.Parse(request.QueryString, DateTimeOffset.UtcNow, () => HistoryReader.FirstTime(directory)) with { Metrics = PoolAnalysis.Metrics, Subject = null };
+    var count = CopyCountStore.TryLoad(host, pool.PoolId);
+    var health = this._discovery.TryRead(out var discovered) ? discovered.FirstOrDefault(d => d.Pool.PoolId == pool.PoolId)?.Health.Members : null;
+    var analysis = PoolAnalysis.Of(HistoryReader.Read(directory, query), member =>
+      count?.Members.Any(m => m.Id == member) == true ? count.DiskOf(member)
+      : health?.FirstOrDefault(m => m.MemberId == member) is { Online: true } seen ? seen.PhysicalVolumeId : member.ToString());
+
+    var log = ChangeLog.Of(host.ConfigRoot, pool.PoolId).Newest().ToArray();
+    var (from, to) = (DateTimeOffset.FromUnixTimeSeconds(query.From).UtcDateTime, DateTimeOffset.FromUnixTimeSeconds(query.To).UtcDateTime);
+    var marks = log.Where(c => _MARKED.Contains(c.Note.Kind) && c.Utc >= from && c.Utc <= to).Take(_MAX_MARKS + 1).ToArray();
+    var current = pool.Manifest.Members.Select(m => m.MemberId).ToHashSet();
+    return new {
+      query.From,
+      query.To,
+      stepSeconds = analysis.Step,
+      analysis.Times,
+      pool = Lines(HistoryFrame.Pool),
+      members = pool.Manifest.Members.Select(m => new { id = m.MemberId, name = Secrets.NameOf(m), former = false, lines = Lines(m.MemberId) })
+        .Concat(analysis.Subjects.Keys.Where(id => id != HistoryFrame.Pool && !current.Contains(id))
+          .Select(id => new { id, name = log.FirstOrDefault(c => c.Note.MemberId == id && c.Note.Member != null)?.Note.Member ?? id.ToString("N")[..8], former = true, lines = Lines(id) })),
+      bottleneck = new {
+        kind = _Camel(analysis.Bottleneck.Kind), analysis.Bottleneck.Members, analysis.Bottleneck.UnderWay, analysis.Bottleneck.HeldBack, analysis.Bottleneck.Share,
+      },
+      moreMarks = marks.Length > _MAX_MARKS,
+      marks = marks.Take(_MAX_MARKS).Reverse().Select(c => new {
+        c.Utc, kind = _Camel(c.Note.Kind), c.Note.What, c.Note.Member, c.Note.MemberId, old = c.Note.Old, @new = c.Note.New,
+      }),
+    };
+
+    Dictionary<string, LineValues> Lines(Guid subject) => analysis.Subjects.TryGetValue(subject, out var lines)
+      ? lines.ToDictionary(l => _Camel(l.Key), l => l.Value)
+      : [];
   });
 
   /// <summary>How long what the history says is kept: it moves over days, and reading a full one takes a moment.</summary>

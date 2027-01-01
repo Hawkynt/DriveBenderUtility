@@ -55,6 +55,10 @@ public static class HistoryReader {
     return new(step, _Series(frames, query, step));
   }
 
+  /// <summary>When the history begins; null when there is none.</summary>
+  public static long? FirstTime(string directory, IReadOnlyList<HistoryLevel>? levels = null)
+    => (levels ?? HistoryLevel.All).Select(l => SegmentRing.FirstTime(directory, l)).Min();
+
   private static long _Begin(long time, long step) => time - time % step;
 
   private static List<HistorySeries> _Series(IEnumerable<HistoryFrame> frames, HistoryQuery query, long step) {

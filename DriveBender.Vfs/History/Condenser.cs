@@ -31,7 +31,9 @@ public sealed class Condenser(int step) {
     if (this._samples > 0 && period != this._period) {
       finished = new(this._period, this._samples, [.. this._readings.Select(r => {
         var (mean, lowest, highest) = r.Value.Result;
-        return new Reading(r.Key.Subject, r.Key.Metric, mean, lowest, highest);
+        return LatencyClasses.IsClass(r.Key.Metric)
+          ? Reading.Of(r.Key.Subject, r.Key.Metric, mean) // 15 of them per member, and only their sums are of use
+          : new Reading(r.Key.Subject, r.Key.Metric, mean, lowest, highest);
       })]);
       this._readings.Clear();
       this._samples = 0;

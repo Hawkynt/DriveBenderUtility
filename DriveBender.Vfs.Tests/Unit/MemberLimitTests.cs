@@ -54,6 +54,19 @@ public class MemberLimitTests {
   }
 
   [Test]
+  [Category("HappyPath")]
+  public void Limits_GivenOneHoldsAWriteBack_ThenTheTimeIsCountedAndKeptWhenLimitsChange() {
+    var queues = _Queues(new() { WriteThroughput = 4 * _MIB }, out var member);
+    queues.Enter(member, IoKind.Write, 4 * _MIB).Dispose(); // the burst
+    queues.TimeHeldBack(member.MemberId).Should().Be(TimeSpan.Zero);
+
+    queues.Enter(member, IoKind.Write, 1 * _MIB).Dispose();
+    queues.SetThrottles(Array.Empty<(Guid, MemberLimits)>());
+
+    queues.TimeHeldBack(member.MemberId).Should().BeCloseTo(TimeSpan.FromMilliseconds(250), TimeSpan.FromMilliseconds(200));
+  }
+
+  [Test]
   [Category("EdgeCase")]
   public void Limits_GivenOneKindSpendsItsCredit_ThenTheOthersStillHaveTheirs() {
     // a shared bucket would make three rates meaningless the moment more than one was set: a heal

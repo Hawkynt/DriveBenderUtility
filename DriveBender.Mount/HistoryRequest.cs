@@ -9,11 +9,16 @@ namespace DivisonM.Mount;
 public static class HistoryRequest {
 
   private const int _DEFAULT_POINTS = 600;
+
+  /// <summary>A history that has just begun is shown in its first minutes as well.</summary>
+  private const int _SHORTEST = 600;
+
   private static readonly TimeSpan _DEFAULT_PERIOD = TimeSpan.FromDays(1);
 
-  public static HistoryQuery Parse(NameValueCollection parameters, DateTimeOffset now) {
+  /// <param name="first">When the history begins, for <c>from=first</c>.</param>
+  public static HistoryQuery Parse(NameValueCollection parameters, DateTimeOffset now, Func<long?>? first = null) {
     var to = _Time(parameters["to"], "to") ?? now.ToUnixTimeSeconds();
-    var from = _Time(parameters["from"], "from") ?? to - (long)_DEFAULT_PERIOD.TotalSeconds;
+    var from = (parameters["from"] == "first" && first != null ? Math.Min(first() ?? long.MaxValue, to - _SHORTEST) : _Time(parameters["from"], "from")) ?? to - (long)_DEFAULT_PERIOD.TotalSeconds;
     if (from >= to)
       throw new ManifestException("the history needs 'from' to be earlier than 'to'");
 

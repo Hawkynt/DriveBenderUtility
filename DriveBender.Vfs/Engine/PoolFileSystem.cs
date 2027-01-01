@@ -817,6 +817,9 @@ public sealed class PoolFileSystem : IPoolFileSystem {
   public PoolMetrics GetMetrics()
     => this._activity.Snapshot(this._cache.Pages.GetStatistics(this._poolId), this._writeBuffer.DirtyPaths.Count);
 
+  /// <summary>Time operations on a member have waited because of its limits (FR-UI-BOTTLENECK).</summary>
+  public TimeSpan TimeHeldBack(Guid memberId) => this._queues.TimeHeldBack(memberId);
+
   /// <summary>Full checksum scrub: bit-rot repair and out-of-band reconciliation (FR-SCRUB, SAFE-OOB).</summary>
   public IReadOnlyList<IntegrityIssue> RunScrub() {
     // Block indexes first: where a file has them, they know which shards rotted and can repair each

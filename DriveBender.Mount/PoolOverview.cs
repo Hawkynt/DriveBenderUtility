@@ -17,7 +17,7 @@ public sealed record MeasuredPast(HistoryAnswer Month, IReadOnlyDictionary<Guid,
   public static MeasuredPast Read(string historyDirectory, DateTimeOffset now, bool speeds = true) {
     var month = _Hours(FillForecast.Days + 1, [HistoryMetric.BytesFree, HistoryMetric.BytesTotal, HistoryMetric.Online]);
     var health = _Hours(DiskTrend.WearDays, [HistoryMetric.Temperature, HistoryMetric.WearUsedPercent, HistoryMetric.SparePercent,
-      HistoryMetric.ReallocatedSectors, HistoryMetric.PendingSectors, HistoryMetric.MediaErrors]);
+      HistoryMetric.ReallocatedSectors, HistoryMetric.PendingSectors, HistoryMetric.MediaErrors, .. Enumerable.Range(0, LatencyClasses.Count).Select(LatencyClasses.MetricOf)]);
     return new(month, health.Series.GroupBy(s => s.Subject).ToDictionary(s => s.Key, s => DiskTrend.Of(s, now)),
       speeds ? MeasuredSpeed.FastestMinutes(historyDirectory, now.AddDays(-30).ToUnixTimeSeconds()) : new Dictionary<Guid, (double Read, double Write)>());
 

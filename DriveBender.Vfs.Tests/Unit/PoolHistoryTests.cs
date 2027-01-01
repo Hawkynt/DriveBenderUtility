@@ -70,6 +70,27 @@ public class PoolHistoryTests {
 
   [Test]
   [Category("EdgeCase")]
+  public void Condense_GivenAResponseTimeClass_ThenItsExtremesAreNotKept() {
+    var condenser = new Condenser(60);
+    condenser.Add(_Frame(_START, 0, HistoryMetric.UpTo1ms));
+    condenser.Add(_Frame(_START + 5, 10, HistoryMetric.UpTo1ms));
+
+    condenser.Add(_Frame(_START + 60, 0))!.Readings.Should().Equal(Reading.Of(HistoryFrame.Pool, HistoryMetric.UpTo1ms, 5));
+  }
+
+  [Test]
+  [Category("HappyPath")]
+  public void FirstTime_GivenTheFineLevelHasDroppedItsOldest_ThenTheCoarserOneTellsIt() {
+    HistoryReader.FirstTime(this._directory, _SMALL).Should().BeNull();
+    var history = new PoolHistory(this._directory, _SMALL);
+    for (var i = 0; i < 100; ++i)
+      history.Append(_Frame(_START + 5 * i, i));
+
+    HistoryReader.FirstTime(this._directory, _SMALL).Should().Be(_START);
+  }
+
+  [Test]
+  [Category("EdgeCase")]
   public void Condense_GivenUnevenMinutes_ThenEachCountsByItsSamples() {
     var condenser = new Condenser(3600);
     condenser.Add(new(_START, 12, [new(HistoryFrame.Pool, HistoryMetric.ReadRate, 10, 1, 20)]));
@@ -284,12 +305,14 @@ public class PoolHistoryTests {
     var random = new Random(1);
     HistoryMetric[] moving = [HistoryMetric.ReadRate, HistoryMetric.WriteRate, HistoryMetric.LatencyMs, HistoryMetric.BytesFree, HistoryMetric.Operations];
     HistoryMetric[] still = [HistoryMetric.BytesTotal, HistoryMetric.Online, HistoryMetric.Temperature, HistoryMetric.ReallocatedSectors, HistoryMetric.PendingSectors];
+    HistoryMetric[] load = [HistoryMetric.UnderWay, HistoryMetric.HeldBack, .. Enumerable.Range(0, LatencyClasses.Count).Select(LatencyClasses.MetricOf)];
     var history = new PoolHistory(this._directory);
     const int frames = 4320; // one whole segment, six hours; the levels are extrapolated from it
     var watch = Stopwatch.StartNew();
     for (var i = 0; i < frames; ++i)
       history.Append(new(_START + i * 5, 1, [
         .. members.Prepend(HistoryFrame.Pool).SelectMany(m => moving.Select(k => Reading.Of(m, k, random.Next()))),
+        .. members.SelectMany(m => load.Select(k => Reading.Of(m, k, random.Next()))),
         .. members.SelectMany(m => still.Select(k => Reading.Of(m, k, 7))),
       ]));
     watch.Stop();
@@ -303,7 +326,7 @@ public class PoolHistoryTests {
 
     perFrame.Should().BeLessThan(50, "1% of the 5 seconds between two frames");
     var whole = HistoryLevel.All.Sum(l => (double)sizes[l.Name] / (frames * 5 / l.Step) * l.FramesPerSegment * l.Segments);
-    whole.Should().BeLessThan(80_000_000, "all levels full");
+    whole.Should().BeLessThan(130_000_000, "all levels full");
   }
 
 }
