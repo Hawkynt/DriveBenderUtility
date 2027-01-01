@@ -21,6 +21,10 @@ public sealed record HealthReport(
     && this.IntegrityIssues.All(i => i.Kind == IntegrityIssueKind.ExternalEditAccepted)
     && this.Members.All(m => m.Smart.Health is DiskHealth.Healthy or DiskHealth.Unknown);
 
+  /// <summary>How many files had a damaged or outdated copy that was put right.</summary>
+  public int FilesRepaired => this.IntegrityIssues.Where(i => i.Kind is IntegrityIssueKind.BitRotRepaired or IntegrityIssueKind.StaleCopyRepaired)
+    .Select(i => i.Path).Distinct(PoolPaths.PathComparer).Count();
+
   public IEnumerable<MemberHealth> UnhealthyMembers => this.Members.Where(m => m.Smart.Health is DiskHealth.Warning or DiskHealth.Failing);
 }
 

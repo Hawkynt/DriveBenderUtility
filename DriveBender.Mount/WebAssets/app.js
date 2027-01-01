@@ -1494,7 +1494,54 @@ function render(data) {
   container.querySelectorAll(".card").forEach(c => { if (!seen.has(c.dataset.id)) { flowState.delete(c.dataset.id); c.remove(); } });
   fx.sample(pools);
   overview.frame(pools);
+  alarms.frame(pools);
 }
+
+// ---- what the views beside the pool cards share -----------------------------------------------
+const count = n => Number(n).toLocaleString();
+const files = n => `${count(n)} ${n === 1 ? "file" : "files"}`;
+const sum = s => `${files(s.files)}, ${fmtBytes(s.bytes)}`;
+const day = d => new Date(d).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
+const moment = d => new Date(d).toLocaleString(undefined, { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" });
+const mark = (cls, sign) => `<i class="ov-mark ${cls}" aria-hidden="true">${sign}</i>`;
+const button = (act, text, value) => `<button class="small" data-act="${act}"${value == null ? "" : ` data-value="${esc(value)}"`}>${text}</button>`;
+
+// a panel is replaced only when it says something else, and the button in use keeps the focus
+function paint(panel, content) {
+  if (panel._html === content)
+    return;
+
+  const held = panel.contains(document.activeElement) ? document.activeElement.dataset : null;
+  const [act, value] = held ? [held.act, held.value] : [];
+  panel.innerHTML = panel._html = content;
+  if (act)
+    [...panel.querySelectorAll("button")].find(b => b.dataset.act === act && b.dataset.value === value)?.focus();
+}
+
+async function askJson(url, options) {
+  try { return await (await fetch(url, options || auth)).json(); }
+  catch { return { ok: false, error: "the manager service does not answer" }; }
+}
+
+// an old answer stays, marked as such, rather than giving way to nothing
+function markStale(panel, error) {
+  let failed = panel.querySelector(":scope > .ov-failed");
+  if (error == null) { failed?.remove(); return; }
+  if (!failed) panel.append(failed = el("p", "ov-failed"));
+  failed.textContent = `Not up to date: ${error}`;
+}
+
+const views = {}; // name in the address -> what to do when it is opened; the cards need nothing
+function showView() {
+  const here = ["overview", "alarms"].find(v => location.hash === "#" + v) || "pools";
+  for (const v of ["pools", "overview", "alarms"]) {
+    document.getElementById(v).hidden = v !== here;
+    const link = document.getElementById("nav-" + v);
+    if (v === here) link.setAttribute("aria-current", "page"); else link.removeAttribute("aria-current");
+  }
+  views[here]?.();
+}
+addEventListener("hashchange", showView);
 
 // ---- administrator's overview (FR-UI-PROTECT, FR-UI-LOSS, FR-UI-TREND, FR-UI-FORECAST) --------
 // One panel per pool that says first whether anything has to be done. It moves over minutes, not
@@ -1512,14 +1559,6 @@ const overview = (() => {
   };
   const LEVELS = { critical: ["bad", "✕", "Critical"], warning: ["warn", "!", "Warning"], unknown: ["info", "?", "Not known"] };
   const METRICS = { reallocatedSectors: "reallocated sectors", pendingSectors: "pending sectors", mediaErrors: "media errors", sparePercent: "spare blocks", temperature: "mean temperature" };
-
-  const count = n => Number(n).toLocaleString();
-  const files = n => `${count(n)} ${n === 1 ? "file" : "files"}`;
-  const sum = s => `${files(s.files)}, ${fmtBytes(s.bytes)}`;
-  const day = d => new Date(d).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
-  const moment = d => new Date(d).toLocaleString(undefined, { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" });
-  const mark = (cls, sign) => `<i class="ov-mark ${cls}" aria-hidden="true">${sign}</i>`;
-  const button = (act, text, value) => `<button class="small" data-act="${act}"${value == null ? "" : ` data-value="${esc(value)}"`}>${text}</button>`;
 
   function duration(s) {
     if (s < 60) return "less than a minute";
@@ -1625,18 +1664,6 @@ const overview = (() => {
         <tbody>${o.disks.map(diskRow).join("")}</tbody></table>`;
   }
 
-  // a panel is replaced only when it says something else, and the button in use keeps the focus
-  function paint(panel, content) {
-    if (panel._html === content)
-      return;
-
-    const held = panel.contains(document.activeElement) ? document.activeElement.dataset : null;
-    const [act, value] = held ? [held.act, held.value] : [];
-    panel.innerHTML = panel._html = content;
-    if (act)
-      [...panel.querySelectorAll("button")].find(b => b.dataset.act === act && b.dataset.value === value)?.focus();
-  }
-
   async function ask(pool) {
     let panel = [...box.children].find(p => p.dataset.id === pool.id);
     if (!panel) {
@@ -1647,20 +1674,10 @@ const overview = (() => {
       box.appendChild(panel);
     }
 
-    let answer;
-    try { answer = await (await fetch("/api/pool/overview?pool=" + pool.id, auth)).json(); }
-    catch { answer = { ok: false, error: "the manager service does not answer" }; }
-
-    // an old answer stays, marked as such, rather than giving way to nothing
-    let failed = panel.querySelector(":scope > .ov-failed");
-    if (answer.ok) {
-      failed?.remove();
+    const answer = await askJson("/api/pool/overview?pool=" + pool.id);
+    markStale(panel, answer.ok ? null : answer.error || "no answer");
+    if (answer.ok)
       paint(panel, html(pool, answer.result));
-      return;
-    }
-
-    if (!failed) panel.append(failed = el("p", "ov-failed"));
-    failed.textContent = `Not up to date: ${answer.error || "no answer"}`;
   }
 
   async function refresh() {
@@ -1696,9 +1713,7 @@ const overview = (() => {
   async function namesDialog(pool, disk, diskName) {
     const body = el("div");
     infoModal(disk == null ? `Files with too few copies — ${pool.name}` : `Files only on ${diskName} — ${pool.name}`, body, true);
-    let j;
-    try { j = await (await fetch(`/api/pool/overview/files?pool=${pool.id}${disk == null ? "" : "&disk=" + encodeURIComponent(disk)}`, auth)).json(); }
-    catch { j = { ok: false, error: "the manager service does not answer" }; }
+    const j = await askJson(`/api/pool/overview/files?pool=${pool.id}${disk == null ? "" : "&disk=" + encodeURIComponent(disk)}`);
     if (!j.ok) { body.innerHTML = `<p class="hint">${esc(j.error)}</p>`; return; }
     const r = j.result;
     body.innerHTML = `<p class="hint">As counted ${moment(r.countedUtc)}</p>
@@ -1707,26 +1722,217 @@ const overview = (() => {
       ${r.others > 0 ? `<p class="hint">and ${files(r.others)} more, not listed by name</p>` : ""}`;
   }
 
-  function show() {
-    const on = location.hash === "#overview";
-    box.hidden = !on;
-    document.getElementById("pools").hidden = on;
-    for (const [id, here] of [["nav-overview", on], ["nav-pools", !on]])
-      if (here) document.getElementById(id).setAttribute("aria-current", "page"); else document.getElementById(id).removeAttribute("aria-current");
-    refresh();
-  }
-
-  addEventListener("hashchange", show);
+  views.overview = refresh;
   document.addEventListener("visibilitychange", () => { if (Date.now() >= due) refresh(); });
   setInterval(() => { if (Date.now() >= due) refresh(); }, 1000);
   return {
-    show,
     frame(now) {
       pools = now;
       const key = JSON.stringify(now.map(p => [p.id, p.name, !!p.mounted, (p.members || []).map(m => [m.id, m.online, m.state])]));
       if (key === seen) return;
       seen = key;
       due = 0;
+      refresh();
+    },
+  };
+})();
+
+// ---- alarms and the log of changes (FR-UI-ALARMS, FR-UI-CHANGES) ------------------------------
+// The live frame says how many alarms want attention, which the link in the header shows in every view.
+// The lists are asked for when the frame says that an alarm changed, and now and then for the log.
+const alarms = (() => {
+  const EVERY_MS = 15000, FIRST = 50, STEP = 200, MOST = 5000;
+  const box = document.getElementById("alarms"), badge = document.getElementById("alarm-count"), link = document.getElementById("nav-alarms");
+  let pools = [], seen = "", due = 0, asking = false, again = false;
+
+  const LEVELS = { critical: ["bad", "✕", "Critical"], warning: ["warn", "!", "Warning"] };
+  const GROUPS = [
+    ["Everything", ""],
+    ["Settings", "setting,role,limit"],
+    ["Members", "memberAdded,memberRemoved,memberReplaced,memberLost,memberReturned"],
+    ["Repairs", "repaired,repairFailed"],
+    ["Mounts", "mounted,unmounted,stopped"],
+    ["Pool, snapshots and bin", "poolCreated,poolImported,poolAdopted,poolRecovered,poolForgotten,snapshotTaken,snapshotDeleted,binEmptied"],
+  ];
+  const BY = { pool: "the pool itself", dashboard: "dashboard", commandLine: "command line", unknown: "not known" };
+
+  const plural = (n, word) => `${count(n)} ${word}${n === 1 ? "" : "s"}`;
+  const numbers = pool => pool.alarms || { critical: 0, warning: 0 };
+  const inWords = n => [n.critical && `${count(n.critical)} critical`, n.warning && plural(n.warning, "warning")].filter(Boolean).join(", ");
+
+  function text(a) {
+    const disk = `<b>${esc(a.name)}</b>`, why = a.detail ? ` — ${esc(a.detail)}` : "";
+    switch (a.kind) {
+      case "unreachable": return `${files(a.files)} (${fmtBytes(a.bytes)}) without a copy in reach`;
+      case "memberOffline": return `${disk} does not answer`;
+      case "tooFewCopies": return `${files(a.files)} (${fmtBytes(a.bytes)}) with too few copies`;
+      case "diskHealth": return `${disk} ${a.level === "critical" ? "is failing" : "is degraded"}${why}`;
+      case "diskGetsWorse": return `${disk} gets worse`;
+      case "nearlyFull": return `Room for ${fmtBytes(a.bytes)} of files is left${a.date ? `, full about ${day(a.date)}` : ""}`;
+      case "repairFailed": return `${files(a.files)} damaged on every copy and not repairable${a.detail ? `: ${esc(a.detail)}${a.files > 1 ? " and others" : ""}` : ""}`;
+      case "stopped": return `The pool stopped without an unmount${a.detail ? `; it was mounted at ${esc(a.detail)}` : ""}`;
+      default: return esc(a.kind);
+    }
+  }
+
+  function row(a) {
+    const [cls, sign, level] = LEVELS[a.level];
+    const times = a.count > 1 ? `, ${count(a.count)} times since ${moment(a.began)}` : "";
+    const when = a.ended ? `${moment(a.beganLast)} to ${moment(a.ended)}${times}` : `since ${moment(a.beganLast)}${times}`;
+    const state = a.ended ? "" : a.quiet ? '<span class="badge info">acknowledged</span>' : button("acknowledge", "Acknowledge", a.id);
+    return `<li>${mark(a.ended ? "info" : cls, sign)}<span class="ov-level">${level}</span><span>${text(a)} <span class="ov-note">${when}</span> ${state}</span></li>`;
+  }
+
+  function changeText(c) {
+    const member = c.member ? `<b>${esc(c.member)}</b>` : "a member", what = `<b>${esc(c.what)}</b>`, now = esc(c.new);
+    const values = c.old == null && c.new == null ? "" : c.old == null ? `: set to ${now}` : c.new == null ? `: removed, was ${esc(c.old)}` : `: ${esc(c.old)} → ${now}`;
+    switch (c.kind) {
+      case "poolCreated": return "Pool created";
+      case "poolImported": return "Pool imported";
+      case "poolAdopted": return "Pool adopted";
+      case "poolRecovered": return "Pool recovered from its members";
+      case "poolForgotten": return "Pool forgotten by this machine";
+      case "setting": return `${c.member ? member + ", " : ""}${what}${values}`;
+      case "role": return `${member}, role${values}`;
+      case "limit": return `${member}, limit ${what}${values}`;
+      case "memberAdded": return `${member} added: ${now}`;
+      case "memberRemoved": return `${member} removed, was ${esc(c.old)}`;
+      case "memberReplaced": return `${member} replaced${values}`;
+      case "memberLost": return `${member} lost`;
+      case "memberReturned": return `${member} returned`;
+      case "mounted": return `Mounted at ${now}`;
+      case "unmounted": return `Unmounted from ${esc(c.old)}`;
+      case "stopped": return "Stopped without an unmount";
+      case "repaired": return `Repair: ${now}${c.what ? ` (${esc(c.what)})` : ""}`;
+      case "repairFailed": return `Repair failed: ${now}${c.what ? ` (${esc(c.what)})` : ""}`;
+      case "snapshotTaken": return `Snapshot ${what} taken`;
+      case "snapshotDeleted": return `Snapshot ${what} deleted`;
+      case "binEmptied": return `Recycle bin emptied: ${now}`;
+      default: return `${esc(c.kind)} ${esc(c.what)}${values}`;
+    }
+  }
+
+  function panelOf(pool) {
+    let panel = [...box.children].find(p => p.dataset.id === pool.id);
+    if (panel) return panel;
+
+    panel = el("article", "ov", `<header></header><div data-part="open"></div>
+      <details class="al-ended" hidden><summary></summary><div data-part="ended"></div></details>
+      <div class="al-head"><h3>Changes</h3>
+        <label>Show <select>${GROUPS.map(([name, kinds]) => `<option value="${kinds}">${name}</option>`).join("")}</select></label>
+        ${button("export", "Export CSV")}</div>
+      <div data-part="changes"></div>`);
+    panel.dataset.id = pool.id;
+    panel._limit = FIRST;
+    panel.querySelector("select").onchange = () => { panel._limit = FIRST; refresh(); };
+    panel.onclick = e => { const b = e.target.closest("button[data-act]"); if (b) press(pool, panel, b); };
+    box.appendChild(panel);
+    return panel;
+  }
+
+  function head(pool) {
+    const n = numbers(pool), loud = inWords(n);
+    const [cls, sign] = n.critical ? LEVELS.critical : n.warning ? LEVELS.warning : pool.alarms ? ["ok", "✓"] : ["info", "?"];
+    return `<h2>${esc(pool.name)}</h2><span class="ov-verdict">${mark(cls, sign)}${loud || (pool.alarms ? "No alarm wants attention" : "Not known")}</span>
+      ${pool.mounted ? "" : '<span class="badge info">not mounted: the alarms are as they were</span>'}`;
+  }
+
+  async function ask(pool) {
+    const panel = panelOf(pool), part = name => panel.querySelector(`[data-part="${name}"]`);
+    paint(panel.querySelector("header"), head(pool));
+    const kinds = panel.querySelector("select").value;
+    const [found, log] = await Promise.all([
+      askJson("/api/pool/alarms?pool=" + pool.id),
+      askJson(`/api/pool/changes?pool=${pool.id}&limit=${panel._limit}&kind=${kinds}`),
+    ]);
+    markStale(panel, found.ok && log.ok ? null : found.error || log.error || "no answer");
+    if (found.ok) {
+      const open = found.result.alarms.filter(a => !a.ended), ended = found.result.alarms.filter(a => a.ended);
+      paint(part("open"), open.length ? `<ul class="ov-todo">${open.map(row).join("")}</ul>` : "");
+      panel.querySelector(".al-ended").hidden = ended.length === 0;
+      panel.querySelector(".al-ended summary").textContent = `Ended alarms (${count(ended.length)})`;
+      paint(part("ended"), `<ul class="ov-todo">${ended.map(row).join("")}</ul>`);
+    }
+    if (!log.ok || panel.querySelector("select").value !== kinds) // another choice was made meanwhile
+      return;
+
+    const { changes, more } = log.result;
+    paint(part("changes"), changes.length === 0 ? `<p class="ov-note">${kinds ? "No such change is in the log." : "Nothing was logged yet."}</p>`
+      : `<table class="ov-disks al-log"><thead><tr><th scope="col">Time</th><th scope="col">Change</th><th scope="col">By</th></tr></thead><tbody>${
+        changes.map(c => `<tr><td data-label="Time">${moment(c.utc)}</td><td data-label="Change">${changeText(c)}</td><td data-label="By">${BY[c.by] || esc(c.by)}${c.account ? `, ${esc(c.account)}` : ""}</td></tr>`).join("")}</tbody></table>
+        ${!more ? "" : panel._limit < MOST ? button("older", "Show older") : '<p class="ov-note">Older ones are in the export.</p>'}`);
+  }
+
+  async function refresh() {
+    if (box.hidden || document.hidden)
+      return;
+    if (asking) { again = true; return; } // what is under way may be older than the reason to ask
+
+    asking = true;
+    try {
+      do {
+        again = false;
+        due = Date.now() + EVERY_MS;
+        for (const panel of [...box.children]) if (!pools.some(p => p.id === panel.dataset.id)) panel.remove();
+        await Promise.all(pools.map(ask));
+      } while (again);
+    } finally { asking = false; }
+  }
+
+  async function press(pool, panel, b) {
+    const { act, value } = b.dataset;
+    if (act === "older") {
+      panel._limit = Math.min(MOST, panel._limit + STEP);
+      await refresh();
+      return;
+    }
+
+    b.disabled = true;
+    const error = act === "export" ? await download(pool, panel.querySelector("select").value) : await acknowledge(pool, value);
+    b.disabled = false;
+    if (error) alert("Failed: " + error);
+    if (act === "acknowledge") await refresh();
+  }
+
+  async function acknowledge(pool, id) {
+    const done = await askJson(`/api/pool/alarms/acknowledge?pool=${pool.id}&id=${id}`, { ...auth, method: "POST" });
+    return done.ok ? null : done.error || "no answer";
+  }
+
+  // a plain link could not carry the token without showing it in the browser's list of downloads
+  async function download(pool, kinds) {
+    try {
+      const answer = await fetch(`/api/pool/changes/export?pool=${pool.id}&kind=${kinds}`, auth);
+      if (!(answer.headers.get("Content-Type") || "").startsWith("text/csv"))
+        return (await answer.json()).error || "no answer";
+
+      const a = el("a");
+      a.href = URL.createObjectURL(await answer.blob());
+      a.download = `${pool.name.replace(/[^\p{L}\p{N} ._-]/gu, "_")}-changes.csv`;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+      return null;
+    } catch { return "the manager service does not answer"; }
+  }
+
+  views.alarms = refresh;
+  document.addEventListener("visibilitychange", () => { if (Date.now() >= due) refresh(); });
+  setInterval(() => { if (Date.now() >= due) refresh(); }, 1000);
+  return {
+    frame(now) {
+      pools = now;
+      const all = now.reduce((n, p) => ({ critical: n.critical + numbers(p).critical, warning: n.warning + numbers(p).warning }), { critical: 0, warning: 0 });
+      const loud = all.critical + all.warning, says = loud ? "Alarms, " + inWords(all) : "Alarms";
+      if (link.getAttribute("aria-label") !== says) {
+        link.setAttribute("aria-label", says);
+        badge.hidden = loud === 0;
+        badge.textContent = count(loud);
+        badge.className = "al-count " + (all.critical ? "bad" : "warn");
+      }
+
+      const key = JSON.stringify(now.map(p => [p.id, p.name, !!p.mounted, p.alarms && p.alarms.stamp]));
+      if (key === seen) return;
+      seen = key;
       refresh();
     },
   };
@@ -1948,7 +2154,7 @@ function connect() {
   }, 1000);
 }
 
-overview.show();
+showView();
 
 // initial paint, then live stream
 fetch("/api/pools", auth).then(r => r.json()).then(render).catch(() => {});

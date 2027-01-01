@@ -132,6 +132,52 @@ public class WebUiEndToEndTests {
   }
 
   [Test]
+  [Category("HappyPath")]
+  public async Task Alarms_GivenAnOpenOne_WhenAcknowledgedByKeyboard_ThenTheHeaderIsQuietAndTheLogCanBeFilteredAndExported() {
+    var history = Path.Combine(Path.GetDirectoryName(DbMount.PoolRegistryDirectory)!, "history", DbMount.PoolIdOf(this._poolName).ToString());
+    Directory.CreateDirectory(history);
+    var file = Path.Combine(history, "alarms.json");
+    File.WriteAllText(file, """
+      {"Version":1,"Book":{"LastId":2,"Alarms":[
+        {"Id":1,"Kind":"NearlyFull","Subject":"","Level":"Warning","Name":"","Began":"2026-12-01T10:00:00Z","BeganLast":"2026-12-01T10:00:00Z","Ended":"2026-12-01T11:00:00Z","Count":1,"Facts":{"Bytes":1024}},
+        {"Id":2,"Kind":"DiskHealth","Subject":"d","Level":"Critical","Name":"<img src=x onerror=boom()>","Began":"2026-12-02T10:00:00Z","BeganLast":"2026-12-02T12:00:00Z","Count":10,"Facts":{"Detail":"8 pending sectors"}}]}}
+      """);
+    try {
+      var (page, errors) = await this._OpenDashboardAsync();
+      await Assertions.Expect(page.Locator("#alarm-count")).ToHaveTextAsync("1", new() { Timeout = 30_000 }); // seen in every view
+      await page.Locator("#nav-alarms").FocusAsync();
+      await page.Keyboard.PressAsync("Enter");
+
+      var panel = page.Locator("#alarms .ov", new() { HasTextString = this._poolName });
+      await Assertions.Expect(panel).ToContainTextAsync("<img src=x onerror=boom()> is failing — 8 pending sectors");
+      await Assertions.Expect(panel).ToContainTextAsync("10 times since");
+      await Assertions.Expect(panel.Locator("summary")).ToHaveTextAsync("Ended alarms (1)");
+      await Assertions.Expect(page.Locator("#pools")).ToBeHiddenAsync();
+
+      await panel.GetByRole(AriaRole.Button, new() { Name = "Acknowledge" }).FocusAsync();
+      await page.Keyboard.PressAsync("Enter");
+      await Assertions.Expect(panel.Locator("[data-part=open]")).ToContainTextAsync("acknowledged");
+      await Assertions.Expect(page.Locator("#alarm-count")).ToBeHiddenAsync(new() { Timeout = 10_000 });
+
+      await Assertions.Expect(panel.Locator(".al-log")).ToContainTextAsync("Pool created");
+      await panel.Locator("select").SelectOptionAsync(new SelectOptionValue { Label = "Repairs" });
+      await Assertions.Expect(panel).ToContainTextAsync("No such change is in the log.");
+      await panel.Locator("select").SelectOptionAsync(new SelectOptionValue { Label = "Members" });
+      await Assertions.Expect(panel.Locator(".al-log tbody tr")).ToHaveCountAsync(2);
+
+      var download = await page.RunAndWaitForDownloadAsync(() => panel.GetByRole(AriaRole.Button, new() { Name = "Export CSV" }).ClickAsync());
+      var csv = await File.ReadAllTextAsync(await download.PathAsync());
+      download.SuggestedFilename.Should().Be($"{this._poolName}-changes.csv");
+      csv.Split("\r\n", StringSplitOptions.RemoveEmptyEntries).Should().HaveCount(3).And.Subject.Skip(1).Should().OnlyContain(l => l.Contains(",MemberAdded,"));
+
+      errors.Should().BeEmpty();
+      await page.CloseAsync();
+    } finally {
+      File.Delete(file);
+    }
+  }
+
+  [Test]
   [Category("Exception")]
   public async Task Settings_GivenJsonNestedTooDeeply_WhenSaved_ThenTheDialogSaysSoAndStaysOpen() {
     // The browser parses deeper nesting than it can write back, so the save died in the script: no

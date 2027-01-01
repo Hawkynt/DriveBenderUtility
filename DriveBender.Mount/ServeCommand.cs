@@ -4,6 +4,8 @@ using System.Text;
 using System.Text.Json;
 using DivisonM.Backends;
 using DivisonM.Vfs;
+using DivisonM.Vfs.Alarms;
+using DivisonM.Vfs.Changes;
 using DivisonM.Vfs.History;
 using DivisonM.Vfs.Overview;
 
@@ -215,6 +217,18 @@ internal sealed class ServeCommand(
           break;
         case "/api/pool/overview/count" when request.HttpMethod == "POST":
           this._WriteRawJson(context, JsonSerializer.Serialize(this._CountCopies(request), _Json));
+          break;
+        case "/api/pool/alarms" when request.HttpMethod == "GET":
+          this._WriteRawJson(context, JsonSerializer.Serialize(this._Alarms(request), _Json));
+          break;
+        case "/api/pool/alarms/acknowledge" when request.HttpMethod == "POST":
+          this._WriteRawJson(context, JsonSerializer.Serialize(this._AcknowledgeAlarm(request), _Json));
+          break;
+        case "/api/pool/changes" when request.HttpMethod == "GET":
+          this._WriteRawJson(context, JsonSerializer.Serialize(this._Changes(request), _Json));
+          break;
+        case "/api/pool/changes/export" when request.HttpMethod == "GET":
+          this._ExportChanges(context);
           break;
         case "/api/pool/config" when request.HttpMethod == "GET":
           this._WriteJson(context, this._GetConfig(request));
@@ -454,6 +468,7 @@ internal sealed class ServeCommand(
       bytesTotal = snapshot?.BytesTotal ?? health.BytesTotal,
       failureDomains = health.IndependentFailureDomains,
       warnings = health.Warnings,
+      alarms = this._AlarmsInShort(pool.PoolId),
       members = health.Members.Where(m => manifest.FindMember(m.MemberId) != null).Select(m => {
         var definition = manifest.FindMember(m.MemberId)!;
         var seen = this._sightings.Last(m.MemberId);
@@ -892,6 +907,7 @@ internal sealed class ServeCommand(
       CreateNoWindow = true,
       RedirectStandardOutput = true,
       RedirectStandardError = true,
+      Environment = { [Origin.Variable] = nameof(ChangedBy.Dashboard) },
     };
     if (viaDotnet)
       start.ArgumentList.Add(entryDll);
@@ -1139,6 +1155,96 @@ internal sealed class ServeCommand(
     return new { jobId = job.Id, kind = job.Kind, state = "running", job.Cancellable };
   });
 
+  private readonly System.Collections.Concurrent.ConcurrentDictionary<Guid, AlarmStore> _alarms = new();
+
+  private AlarmStore _AlarmsOf(Guid poolId) => this._alarms.GetOrAdd(poolId, id => AlarmStore.Of(host, id));
+
+  /// <summary>What the live frame says about the alarms: how many want attention, and a stamp that moves with any of them.</summary>
+  private object? _AlarmsInShort(Guid poolId) {
+    try {
+      var open = this._AlarmsOf(poolId).Read().Alarms.Where(a => a.IsOpen).ToArray();
+      var loud = open.Where(a => !a.IsQuiet).ToArray();
+      return new {
+        critical = loud.Count(a => a.Level == AlarmLevel.Critical),
+        warning = loud.Count(a => a.Level == AlarmLevel.Warning),
+        stamp = string.Join(' ', open.Select(a => $"{a.Id}.{a.Count}.{(int)a.Level}{(a.IsQuiet ? "q" : "")}")),
+      };
+    } catch (Exception e) when (e is IOException or UnauthorizedAccessException) {
+      return null; // not known; the page with the alarms says why
+    }
+  }
+
+  private object _Alarms(HttpListenerRequest request) => _Guard(() => {
+    var pool = this._Discover(this._RequirePool(request));
+    return new {
+      mounted = mountRegistry.Find(pool.PoolId.ToString()) != null,
+      alarms = this._AlarmsOf(pool.PoolId).Read().Alarms.OrderByDescending(a => a.IsOpen).ThenByDescending(a => a.Ended ?? a.BeganLast).Select(a => new {
+        a.Id,
+        kind = _Camel(a.Kind),
+        level = _Camel(a.Level),
+        a.Name,
+        a.Began,
+        a.BeganLast,
+        a.Ended,
+        a.Count,
+        a.Acknowledged,
+        quiet = a.IsQuiet,
+        a.Facts.Files,
+        a.Facts.Bytes,
+        a.Facts.Date,
+        a.Facts.Detail,
+      }),
+    };
+  });
+
+  private object _AcknowledgeAlarm(HttpListenerRequest request) => _Guard(() => {
+    var pool = this._Discover(this._RequirePool(request));
+    var id = long.TryParse(request.QueryString["id"], out var number) ? number : throw new ManifestException("acknowledge needs ?id=<alarm>");
+    if (!this._AlarmsOf(pool.PoolId).Update(book => book.Acknowledge(id, DateTime.UtcNow))
+        && this._AlarmsOf(pool.PoolId).Read().Alarms.FirstOrDefault(a => a.Id == id) is not { IsQuiet: true })
+      throw new ManifestException("this alarm is over");
+
+    return "ok";
+  });
+
+  private static string _Camel<T>(T value) where T : struct, Enum => JsonNamingPolicy.CamelCase.ConvertName(value.ToString());
+
+  private const int _MAX_CHANGES = 5000;
+
+  /// <summary>The change log of the pool, filtered by the kinds asked for.</summary>
+  private static IEnumerable<PoolChange> _ChangesOf(string configRoot, Guid poolId, HttpListenerRequest request) {
+    var kinds = (request.QueryString["kind"] ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+      .Select(k => Enum.TryParse<ChangeKind>(k, ignoreCase: true, out var kind) && Enum.IsDefined(kind) ? kind : throw new ManifestException($"there is no kind of change '{k}'"))
+      .ToHashSet();
+    return ChangeLog.Of(configRoot, poolId).Newest().Where(c => kinds.Count == 0 || kinds.Contains(c.Note.Kind));
+  }
+
+  private object _Changes(HttpListenerRequest request) => _Guard(() => {
+    var pool = this._Discover(this._RequirePool(request));
+    var limit = int.TryParse(request.QueryString["limit"], out var asked) ? Math.Clamp(asked, 1, _MAX_CHANGES) : 200;
+    var found = _ChangesOf(host.ConfigRoot, pool.PoolId, request).Take(limit + 1).ToArray();
+    return new {
+      more = found.Length > limit,
+      changes = found.Take(limit).Select(c => new {
+        c.Utc, kind = _Camel(c.Note.Kind), c.Note.What, c.Note.Member, c.Note.MemberId, old = c.Note.Old, @new = c.Note.New, by = _Camel(c.Actor.By), c.Actor.Account,
+      }),
+    };
+  });
+
+  private void _ExportChanges(HttpListenerContext context) {
+    string csv, name;
+    try {
+      var pool = this._Discover(this._RequirePool(context.Request));
+      (csv, name) = (ChangeCsv.Write(pool.Name, _ChangesOf(host.ConfigRoot, pool.PoolId, context.Request)), pool.Name);
+    } catch (Exception e) {
+      this._WriteRawJson(context, JsonSerializer.Serialize(_Failure(e.Message), _Json));
+      return;
+    }
+
+    context.Response.AddHeader("Content-Disposition", $"attachment; filename*=UTF-8''{Uri.EscapeDataString(_SafeFileName(name))}-changes.csv");
+    this._Write(context, "text/csv; charset=utf-8", csv);
+  }
+
   private sealed record MountTargetBody(string? Target);
 
   /// <summary>Sets the pool's default mount location; effective on the next mount.</summary>
@@ -1309,6 +1415,7 @@ internal sealed class ServeCommand(
       CreateNoWindow = true,
       RedirectStandardOutput = true,
       RedirectStandardError = true,
+      Environment = { [Origin.Variable] = nameof(ChangedBy.Dashboard) },
     };
     if (viaDotnet)
       start.ArgumentList.Add(entryDll);
@@ -1391,9 +1498,11 @@ internal sealed class ServeCommand(
     this._WriteRawJson(context, JsonSerializer.Serialize(payload, _Json));
   }
 
-  private void _WriteRawJson(HttpListenerContext context, string json) {
-    var bytes = Encoding.UTF8.GetBytes(json);
-    context.Response.ContentType = "application/json; charset=utf-8";
+  private void _WriteRawJson(HttpListenerContext context, string json) => this._Write(context, "application/json; charset=utf-8", json);
+
+  private void _Write(HttpListenerContext context, string contentType, string text) {
+    var bytes = Encoding.UTF8.GetBytes(text);
+    context.Response.ContentType = contentType;
     context.Response.OutputStream.Write(bytes);
     context.Response.Close();
   }

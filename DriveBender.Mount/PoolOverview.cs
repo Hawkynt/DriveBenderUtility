@@ -1,4 +1,5 @@
 using DivisonM.Vfs;
+using DivisonM.Vfs.Changes;
 using DivisonM.Vfs.History;
 using DivisonM.Vfs.Overview;
 
@@ -12,12 +13,13 @@ public sealed record MemberNow(Guid Id, string? Disk, bool Online, long BytesFre
 /// <summary>What the history says; reading it takes a moment, so it is kept for a few minutes.</summary>
 public sealed record MeasuredPast(HistoryAnswer Month, IReadOnlyDictionary<Guid, TrendAnswer> Trends, IReadOnlyDictionary<Guid, (double Read, double Write)> Speeds) {
 
-  public static MeasuredPast Read(string historyDirectory, DateTimeOffset now) {
+  /// <param name="speeds">Whether the fastest minutes are wanted as well; they take the longest.</param>
+  public static MeasuredPast Read(string historyDirectory, DateTimeOffset now, bool speeds = true) {
     var month = _Hours(FillForecast.Days + 1, [HistoryMetric.BytesFree, HistoryMetric.BytesTotal, HistoryMetric.Online]);
     var health = _Hours(DiskTrend.WearDays, [HistoryMetric.Temperature, HistoryMetric.WearUsedPercent, HistoryMetric.SparePercent,
       HistoryMetric.ReallocatedSectors, HistoryMetric.PendingSectors, HistoryMetric.MediaErrors]);
     return new(month, health.Series.GroupBy(s => s.Subject).ToDictionary(s => s.Key, s => DiskTrend.Of(s, now)),
-      MeasuredSpeed.FastestMinutes(historyDirectory, now.AddDays(-30).ToUnixTimeSeconds()));
+      speeds ? MeasuredSpeed.FastestMinutes(historyDirectory, now.AddDays(-30).ToUnixTimeSeconds()) : new Dictionary<Guid, (double Read, double Write)>());
 
     HistoryAnswer _Hours(int days, HistoryMetric[] metrics)
       => HistoryReader.Read(historyDirectory, new(now.AddDays(-days).ToUnixTimeSeconds(), now.ToUnixTimeSeconds(), days * 24) { Metrics = metrics });
@@ -40,18 +42,14 @@ public static class PoolOverview {
 
   public static object Build(PoolManifest manifest, PoolConfig config, IReadOnlyList<MemberNow> members, CopyCount? count, MeasuredPast past, bool mounted, DateTimeOffset now) {
     var offline = manifest.Members.Where(m => members.FirstOrDefault(n => n.Id == m.MemberId) is not { Online: true }).Select(m => m.MemberId).ToHashSet();
-    var allowSameDisk = config.Placement?.ShadowNeverSamePhysical == false;
-    var disks = manifest.Members.GroupBy(m => DiskOf(m.MemberId), StringComparer.OrdinalIgnoreCase).ToArray();
-    var free = disks.ToDictionary(d => d.Key, d => Space(d, m => m.BytesFree, d.Sum(m => m.ReserveBytes)), StringComparer.OrdinalIgnoreCase);
-    var forecast = FillForecast.Of(past.Month,
-      [.. disks.Select(d => (Disk: d, Taking: d.Count(m => TakesFiles(m) && !offline.Contains(m.MemberId)))).Where(d => d.Taking > 0)
-        .Select(d => new DiskRoom(free[d.Disk.Key], Space(d.Disk, m => m.BytesTotal, d.Disk.Sum(m => m.ReserveBytes)), allowSameDisk ? d.Taking : 1))],
-      Math.Max(1, config.Duplication ?? 1), now);
+    var disks = DisksOf(manifest, members, count);
+    var free = disks.ToDictionary(d => d.Key, d => _Space(d, members, m => m.BytesFree), StringComparer.OrdinalIgnoreCase);
+    var forecast = FillOf(disks, config, members, past, now);
 
     MemberCapacity[] capacities = [.. manifest.Members.Select(m => {
       var known = past.Speeds.TryGetValue(m.MemberId, out var speed);
       var limit = m.EffectiveLimits.ThroughputFor(IoKind.Background);
-      return new MemberCapacity(m.MemberId, TakesFiles(m), known ? Capped(speed.Read, limit) : null, known ? Capped(speed.Write, limit) : null);
+      return new MemberCapacity(m.MemberId, _TakesFiles(m), known ? Capped(speed.Read, limit) : null, known ? Capped(speed.Write, limit) : null);
     })];
     var losses = count == null ? [] : disks.Where(d => d.Any(m => !offline.Contains(m.MemberId)))
       .ToDictionary(d => d.Key, d => DiskLoss.Of(d.Key, count, offline, capacities, free), StringComparer.OrdinalIgnoreCase);
@@ -81,7 +79,7 @@ public static class PoolOverview {
         return new {
           id = d.Key,
           members = d.Select(m => new {
-            id = m.MemberId, name = NameOf(m), role = m.Role.ToString().ToLowerInvariant(), online = !offline.Contains(m.MemberId),
+            id = m.MemberId, name = Secrets.NameOf(m), role = m.Role.ToString().ToLowerInvariant(), online = !offline.Contains(m.MemberId),
             health = Now(m.MemberId)?.Health ?? "unknown", healthDetail = Now(m.MemberId)?.HealthDetail,
           }),
           trend = Trend(d),
@@ -98,23 +96,13 @@ public static class PoolOverview {
       }),
     };
 
-    string DiskOf(Guid member) => count?.Members.Any(m => m.Id == member) == true ? count.DiskOf(member) : Now(member)?.Disk ?? member.ToString();
     MemberNow? Now(Guid member) => members.FirstOrDefault(m => m.Id == member);
-    static bool TakesFiles(PoolMemberDefinition member) => member.Role is not (MemberRole.ReadOnly or MemberRole.Idle);
     static double Capped(double rate, long limit) => limit > 0 ? Math.Min(rate, limit) : rate;
     static object Sum(FileSum sum) => new { files = sum.Files, bytes = sum.Bytes };
 
-    // members on one disk report the same space, and each may have set some of it aside
-    long Space(IEnumerable<PoolMemberDefinition> disk, Func<MemberNow, long> of, long reserved)
-      => Math.Max(0, disk.Select(m => Now(m.MemberId)).Where(m => m is { Online: true }).Select(m => of(m!)).DefaultIfEmpty(0).Max() - reserved);
-
-    // the members of a disk report the same device; where one could not be read, another may have been
-    TrendAnswer? TrendOf(IEnumerable<PoolMemberDefinition> disk) => disk.Select(m => past.Trends.TryGetValue(m.MemberId, out var trend) ? trend : null)
-      .Where(t => t != null).OrderByDescending(t => t!.GetsWorse).ThenByDescending(t => t!.Known).FirstOrDefault();
-
     // what cannot be read now is not known, however good it was last week; that it got worse stays true
     (string State, TrendAnswer? Answer, string? Detail) Judged(IEnumerable<PoolMemberDefinition> disk) {
-      var answer = TrendOf(disk);
+      var answer = TrendOf(disk, past);
       var unreadable = mounted ? disk.Select(m => Now(m.MemberId)).FirstOrDefault(m => m is { Online: true, Health: "unknown" }) : null;
       return (answer is { GetsWorse: true } ? "worse" : answer is { Known: true } && unreadable == null && disk.Any(m => !offline.Contains(m.MemberId)) ? "steady" : "unknown", answer, unreadable?.HealthDetail);
     }
@@ -141,9 +129,9 @@ public static class PoolOverview {
       }
 
       foreach (var disk in disks) {
-        var name = string.Join(", ", disk.Select(NameOf));
+        var name = string.Join(", ", disk.Select(Secrets.NameOf));
         foreach (var gone in disk.Where(m => offline.Contains(m.MemberId)))
-          found.Add(new("warning", "offline", NameOf(gone)));
+          found.Add(new("warning", "offline", Secrets.NameOf(gone)));
 
         if (disk.Select(m => Now(m.MemberId)).Where(m => m is { Online: true, Health: "warning" or "failing" }).MaxBy(m => m!.Health == "failing") is { } ill)
           found.Add(new(ill.Health == "failing" ? "critical" : "warning", ill.Health == "failing" ? "failing" : "degraded", name, Detail: ill.HealthDetail));
@@ -184,15 +172,28 @@ public static class PoolOverview {
     };
   }
 
-  /// <summary>A label, or the end of its address: never the whole one, which may hold an account.</summary>
-  private static string NameOf(PoolMemberDefinition member) {
-    if (member.Label is { Length: > 0 } label)
-      return label;
+  /// <summary>The members by the physical disk they are on.</summary>
+  public static IReadOnlyList<IGrouping<string, PoolMemberDefinition>> DisksOf(PoolManifest manifest, IReadOnlyList<MemberNow> members, CopyCount? count)
+    => [.. manifest.Members.GroupBy(
+      m => count?.Members.Any(c => c.Id == m.MemberId) == true ? count.DiskOf(m.MemberId) : members.FirstOrDefault(n => n.Id == m.MemberId)?.Disk ?? m.MemberId.ToString(),
+      StringComparer.OrdinalIgnoreCase)];
 
-    var path = member.Path;
-    if (path.Contains("://") && path.IndexOf('?') is >= 0 and var query)
-      path = path[..query]; // may hold a signature
-
-    return path.TrimEnd('/', '\\').Split('/', '\\') is [.., { Length: > 0 } leaf] ? leaf[(leaf.LastIndexOf('@') + 1)..] : member.MemberId.ToString();
+  /// <summary>How much room there is and until when.</summary>
+  public static FillAnswer FillOf(IReadOnlyList<IGrouping<string, PoolMemberDefinition>> disks, PoolConfig config, IReadOnlyList<MemberNow> members, MeasuredPast past, DateTimeOffset now) {
+    var allowSameDisk = config.Placement?.ShadowNeverSamePhysical == false;
+    return FillForecast.Of(past.Month,
+      [.. disks.Select(d => (Disk: d, Taking: d.Count(m => _TakesFiles(m) && members.Any(n => n.Id == m.MemberId && n.Online)))).Where(d => d.Taking > 0)
+        .Select(d => new DiskRoom(_Space(d.Disk, members, m => m.BytesFree), _Space(d.Disk, members, m => m.BytesTotal), allowSameDisk ? d.Taking : 1))],
+      Math.Max(1, config.Duplication ?? 1), now);
   }
+
+  /// <summary>The members of a disk report the same device; where one could not be read, another may have been.</summary>
+  public static TrendAnswer? TrendOf(IEnumerable<PoolMemberDefinition> disk, MeasuredPast past)
+    => disk.Select(m => past.Trends.TryGetValue(m.MemberId, out var trend) ? trend : null).Where(t => t != null).OrderByDescending(t => t!.GetsWorse).ThenByDescending(t => t!.Known).FirstOrDefault();
+
+  private static bool _TakesFiles(PoolMemberDefinition member) => member.Role is not (MemberRole.ReadOnly or MemberRole.Idle);
+
+  /// <summary>Members on one disk report the same space, and each may have set some of it aside.</summary>
+  private static long _Space(IEnumerable<PoolMemberDefinition> disk, IReadOnlyList<MemberNow> members, Func<MemberNow, long> of)
+    => Math.Max(0, disk.Select(m => members.FirstOrDefault(n => n.Id == m.MemberId)).Where(m => m is { Online: true }).Select(m => of(m!)).DefaultIfEmpty(0).Max() - disk.Sum(m => m.ReserveBytes));
 }

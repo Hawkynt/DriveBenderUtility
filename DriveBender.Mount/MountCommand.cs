@@ -1,6 +1,7 @@
 ﻿using DivisonM.Backends;
 using DivisonM.Vfs;
 using DivisonM.Vfs.Caching;
+using DivisonM.Vfs.Changes;
 using DivisonM.Vfs.Engine;
 
 namespace DivisonM.Mount;
@@ -139,7 +140,7 @@ internal static class MountCommand {
   /// the owed copies for existing files instead of waiting for the next write to each.
   /// Returns the new effective config (null when the reload failed).
   /// </summary>
-  private static PoolConfig? _ReloadLive(IHostEnvironment host, ManifestStore store, PoolFileSystem fs, PoolRef pool, IVolumeIO[] ios) {
+  private static PoolConfig? _ReloadLive(IHostEnvironment host, ManifestStore store, PoolFileSystem fs, PoolRef pool, PoolWatch? watch) {
     try {
       var manifest = store.TryLoadRegistry(pool.PoolId) ?? pool.Manifest;
       var globalConfigPath = Path.Combine(host.ConfigRoot, "config.json");
@@ -156,6 +157,7 @@ internal static class MountCommand {
       if (Math.Max(1, config.Duplication ?? 1) >= 2)
         fs.RequestHeal();
 
+      watch?.Reloaded(manifest, config);
       return config;
     } catch (Exception e) {
       DriveBender.Logger($"[Warning]Live config reload failed: {e.Message}");
@@ -168,8 +170,9 @@ internal static class MountCommand {
   /// pool; the manager only relays): health scan, correcting fix, or duplication restore — all
   /// against the live engine's members, off the pump thread, result filed for the manager.
   /// </summary>
-  private static void _RunPoolOp(PoolFileSystem fs, PoolRef pool, IVolumeIO[] ios, PoolConfig config, MountRegistry registry, CopyCountLoop copies, string id, string op) {
+  private static void _RunPoolOp(PoolFileSystem fs, PoolRef pool, IVolumeIO[] ios, PoolConfig config, MountRegistry registry, CopyCountLoop copies, PoolWatch watch, string id, string op, Actor by) {
     string json;
+    watch.WorkFor(by);
 
     // The manager cannot call into this process, so the two directions it needs — "stop" and "how
     // far along are you" — ride the same channel directory the request arrived through. The stop
@@ -210,13 +213,17 @@ internal static class MountCommand {
           var service = new HealthService(ios, new SmartctlMonitor(), fs.Integrity, media, space: fs.CreateSpaceOptimizer(),
             restore: operation => media.RestoreMounted(fs, operation));
           var report = op == "fix"
-            ? service.CheckAndCorrect(operation: context)
+            ? watch.Repair(() => service.CheckAndCorrect(operation: context))
             : service.Check(deep: op == "health-deep", operation: context);
+          if (op == "fix")
+            watch.Log(new(ChangeKind.Repaired, New: PoolWatch.Repairs(report.CopiesRepaired, report.FilesRepaired, fs.NoteDamage(report.IntegrityIssues))));
+
           json = PoolOpsCommand.HealthReportJson(report);
           break;
         }
         case "restore": {
-          var report = media.RestoreMounted(fs, context); // never behind the live engine's back
+          var report = watch.Repair(() => media.RestoreMounted(fs, context)); // never behind the live engine's back
+          watch.Log(new(ChangeKind.Repaired, New: PoolWatch.Repairs(report.CopiesCreated, 0)));
           json = System.Text.Json.JsonSerializer.Serialize(new { ok = true, copiesCreated = report.CopiesCreated });
           break;
         }
@@ -305,12 +312,19 @@ internal static class MountCommand {
       // asked to stop, and it did: a distinct answer from a failure, because everything it managed
       // before the stop is real work that was kept
       json = System.Text.Json.JsonSerializer.Serialize(new { ok = false, error = "cancelled" });
+      LogFailure("cancelled");
     } catch (Exception e) {
       json = System.Text.Json.JsonSerializer.Serialize(new { ok = false, error = e.Message });
+      LogFailure(Secrets.Cut(e.Message));
     }
 
     registry.WriteOpResult(pool.PoolId, id, json);
     registry.ClearOp(pool.PoolId, id);
+
+    void LogFailure(string why) {
+      if (op is "fix" or "restore")
+        watch.Log(new(ChangeKind.RepairFailed, New: why));
+    }
   }
 
   private static int _MountPlatform(IHostEnvironment host, ManifestStore store, PoolFileSystem fs, PoolRef pool, IVolumeIO[] ios, PoolConfig config, string target, string label, MountRegistry registry, MountOptions options) {
@@ -319,6 +333,8 @@ internal static class MountCommand {
     using var mountLock = registry.TryAcquireMountLock(pool.PoolId);
     if (mountLock == null)
       return _Fail(registry, pool.PoolId, "This pool is already mounted by another process — unmount it first.", 1);
+
+    registry.List(); // notes a former mount that stopped without an unmount, before this one takes its place
 
 #if WINDOWS
     // WinFsp preferred (richer semantics); Dokan (LGPL) as the no-extra-install fallback (§4.1)
@@ -349,11 +365,14 @@ internal static class MountCommand {
       using var stop = new ManualResetEventSlim();
       var currentConfig = config;
       using var copies = new CopyCountLoop(host, fs, pool.Manifest);
+      using var watch = new PoolWatch(host, fs, pool.Manifest, config, smartCache, () => copies.Latest, registry.Actor, target);
       using var metricsLoop = new MetricsLoop(() => {
         // SMART is sampled on its own thread and only every few minutes; this hands the publish
         // whatever was last learned rather than shelling out to smartctl here
         smartCache.RefreshInBackground(ios, m => m.PhysicalVolumeId);
-        history.Record(metrics.Publish(fs, entry, ios, smartCache.Current, copies.Latest)); // live snapshot for the serve daemon (§6.13), and its history (§6.16)
+        var snapshot = metrics.Publish(fs, entry, ios, smartCache.Current, copies.Latest); // live snapshot for the serve daemon (§6.13) …
+        watch.Measure(snapshot);
+        history.Record(snapshot); // … and its history (§6.16)
       }, _METRICS_PACE);
       // NON-REENTRANT: the timer is armed for a single shot and re-armed at the END of each tick,
       // so a slow tick (a live reload) can never overlap the next one —
@@ -366,10 +385,10 @@ internal static class MountCommand {
         try {
           scheduler.Pump();
           if (registry.ConsumeReload(pool.PoolId)) // the daemon changed settings — apply them live
-            currentConfig = _ReloadLive(host, store, fs, pool, ios) ?? currentConfig;
-          foreach (var (opId, op) in registry.ConsumeOps(pool.PoolId)) { // manager-filed pool work runs HERE, in the pool's process
+            currentConfig = _ReloadLive(host, store, fs, pool, watch) ?? currentConfig;
+          foreach (var (opId, op, by) in registry.ConsumeOps(pool.PoolId)) { // manager-filed pool work runs HERE, in the pool's process
             var cfg = currentConfig;
-            new Thread(() => _RunPoolOp(fs, pool, ios, cfg, registry, copies, opId, op)) { IsBackground = true }.Start();
+            new Thread(() => _RunPoolOp(fs, pool, ios, cfg, registry, copies, watch, opId, op, by)) { IsBackground = true }.Start();
           }
         } catch (Exception e) {
           DriveBender.Logger($"[Warning]background pump tick failed: {e.Message}");
@@ -415,6 +434,7 @@ internal static class MountCommand {
           $"[Warning]Unmounting with background work still pending after {BackgroundScheduler.UnmountBudget.TotalSeconds:F0}s "
           + "(a member's rate limit, or a slow disk) — it is journalled and resumes on the next mount.");
       fs.Unmount(); // clean unmount flushes everything (FR-CLEAN-UNMOUNT)
+      watch.Unmounted(target, registry.StopRequestedBy(pool.PoolId));
       registry.Unregister(pool.PoolId);
       metrics.Remove(pool.PoolId);
     }
@@ -449,28 +469,33 @@ internal static class MountCommand {
     var fuseConfig = config;
     MetricsLoop? fuseMetricsLoop = null;
     CopyCountLoop? fuseCopies = null;
+    PoolWatch? fuseWatch = null;
     return Linux.LinuxFuseMountHost.Run(fs, target, options.ReadOnly,
       onMounted: () => {
         registry.Register(fuseEntry);
-        fuseCopies = new(host, fs, pool.Manifest);
+        var copies = fuseCopies = new(host, fs, pool.Manifest);
+        var watch = fuseWatch = new(host, fs, pool.Manifest, config, fuseSmart, () => copies.Latest, registry.Actor, target);
         fuseMetricsLoop = new(() => {
           fuseSmart.RefreshInBackground(ios, m => m.PhysicalVolumeId);
-          fuseHistory.Record(fuseMetrics.Publish(fs, fuseEntry, ios, fuseSmart.Current, fuseCopies.Latest));
+          var snapshot = fuseMetrics.Publish(fs, fuseEntry, ios, fuseSmart.Current, copies.Latest);
+          watch.Measure(snapshot);
+          fuseHistory.Record(snapshot);
         }, _METRICS_PACE);
       },
       stopRequested: () => registry.StopRequested(pool.PoolId),
       onUnmounted: () => {
         fuseMetricsLoop?.Dispose(); // or it would write the snapshot again
         fuseCopies?.Dispose();
+        fuseWatch?.Unmounted(target, registry.StopRequestedBy(pool.PoolId));
         registry.Unregister(pool.PoolId);
         fuseMetrics.Remove(pool.PoolId);
       },
       onTick: () => {
         if (registry.ConsumeReload(pool.PoolId))
-          fuseConfig = _ReloadLive(host, store, fs, pool, ios) ?? fuseConfig;
-        foreach (var (opId, op) in registry.ConsumeOps(pool.PoolId)) {
+          fuseConfig = _ReloadLive(host, store, fs, pool, fuseWatch) ?? fuseConfig;
+        foreach (var (opId, op, by) in registry.ConsumeOps(pool.PoolId)) {
           var cfg = fuseConfig;
-          new Thread(() => _RunPoolOp(fs, pool, ios, cfg, registry, fuseCopies!, opId, op)) { IsBackground = true }.Start();
+          new Thread(() => _RunPoolOp(fs, pool, ios, cfg, registry, fuseCopies!, fuseWatch!, opId, op, by)) { IsBackground = true }.Start();
         }
       });
 #endif

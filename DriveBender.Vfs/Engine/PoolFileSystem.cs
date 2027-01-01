@@ -545,6 +545,21 @@ public sealed class PoolFileSystem : IPoolFileSystem {
 
   private long _copiesHealed;
 
+  /// <summary>Files damaged beyond repair that are still there.</summary>
+  public DamagedFiles Damaged { get; } = new();
+
+  /// <summary>
+  /// Something the pool's owner may want to know about was done, by whoever called or by the pool itself: a
+  /// repair with its file (or the first of several), a snapshot with its name, the bin; and how many.
+  /// Raised on the thread that did it, which must not be held up.
+  /// </summary>
+  public event Action<Changes.ChangeKind, string?, int>? Noticed;
+
+  private void _Notice(Changes.ChangeKind kind, string? what, int count) {
+    if (count > 0)
+      this.Noticed?.Invoke(kind, what, count);
+  }
+
   /// <summary>Polls member reachability and reacts per the drive-loss policy; the host/scheduler drives this (§10 SAFE-DEGRADE).</summary>
   public bool PollMembers() {
     var changed = this._watcher.Poll();
@@ -829,7 +844,94 @@ public sealed class PoolFileSystem : IPoolFileSystem {
     foreach (var issue in issues)
       this._activity.Publish(ActivityKind.Scrub, issue.Path, reason: $"{issue.Kind}: {issue.Message}");
 
+    this._NoticeIssues(issues);
     return issues;
+  }
+
+  private void _NoticeIssues(IReadOnlyList<IntegrityIssue> issues) {
+    var repaired = issues.Where(i => i.Kind is IntegrityIssueKind.BitRotRepaired or IntegrityIssueKind.StaleCopyRepaired).Select(i => i.Path).Distinct(PoolPaths.PathComparer).ToArray();
+    this._Notice(Changes.ChangeKind.Repaired, repaired.FirstOrDefault(), repaired.Length);
+    this.NoteDamage(issues);
+  }
+
+  /// <summary>
+  /// Keeps the files which a repairing pass had to give up, after trying their parity. Each is noticed once.
+  /// </summary>
+  /// <returns>How many could not be repaired.</returns>
+  public int NoteDamage(IEnumerable<IntegrityIssue> issues) {
+    var (lost, added) = (0, new List<string>());
+    foreach (var path in issues.Where(i => i.Kind == IntegrityIssueKind.BitRotUnrecoverable).Select(i => i.Path).Distinct(PoolPaths.PathComparer)) {
+      try {
+        if (this.RepairBlocks(path) > 0)
+          continue;
+      } catch (Exception e) when (e is PoolFsException or IOException) {
+        // not repaired, then
+      }
+
+      ++lost;
+      if (this.Damaged.Add(path, this._LookOf(path)))
+        added.Add(path);
+    }
+
+    this._Notice(Changes.ChangeKind.RepairFailed, added.FirstOrDefault(), added.Count);
+    return lost;
+  }
+
+  /// <summary>Takes over what an earlier mount knew; <see cref="RecheckDamaged"/> then looks whether it still holds.</summary>
+  public void RememberDamaged(IReadOnlyDictionary<string, string> files) {
+    foreach (var (path, look) in files)
+      this.Damaged.Add(path, look);
+  }
+
+  /// <summary>
+  /// Drops the damaged files that were deleted, written anew or repaired. Costs a look at their copies; only
+  /// a file whose copies have changed is read.
+  /// </summary>
+  public void RecheckDamaged() {
+    foreach (var (path, look) in this.Damaged.Snapshot())
+      try {
+        if (!this.IsMounted)
+          return; // an unmounted engine no longer owns the members
+
+        var now = this._LookOf(path);
+        if (now == look)
+          continue;
+
+        if (now.Length == 0) {
+          if (this._members.All(m => m.Io.IsOnline)) // else it may be on the one that is away
+            this.Damaged.Remove(path);
+        } else if (this._IsIntact(path) is { } intact) {
+          if (intact)
+            this.Damaged.Remove(path);
+          else
+            this.Damaged.Add(path, this._LookOf(path));
+        }
+      } catch (Exception e) when (e is PoolFsException or IOException) {
+        // cannot be read now; the next look decides
+      }
+  }
+
+  /// <summary>Member, size and time of each copy in reach; empty when there is none.</summary>
+  private string _LookOf(string normalized) => string.Join(';',
+    from member in this._Online
+    from shadow in new[] { false, true }
+    let meta = member.Stat(normalized, shadow)
+    where meta is { IsDirectory: false }
+    select string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{member.MemberId:N}{(shadow ? "s" : "p")}{meta.Value.Length}@{meta.Value.LastWriteTimeUtc.Ticks}"));
+
+  /// <summary>Whether a file reads as what was written; null while it is in use.</summary>
+  private bool? _IsIntact(string normalized) {
+    if (this._HoldForScrub(normalized) is not { } hold)
+      return null;
+
+    using (hold) {
+      if (this._integrity.ScrubFile(normalized, this._Invalidate).Any(i => i.Kind == IntegrityIssueKind.BitRotUnrecoverable))
+        return false;
+
+      // a file without an index has only its checksums, and those agree
+      var indexed = this._placement.ResolveCopies(normalized).Select(c => this._DamagedShards(c, normalized)).Where(d => d != null).ToArray();
+      return indexed.Length == 0 || indexed.Any(d => d!.Count == 0);
+    }
   }
 
   /// <summary>Builds the background workers for this pool (CMP-BG): owed-copy sync (with the deferred window) and the landing-zone drainer.</summary>
@@ -895,7 +997,11 @@ public sealed class PoolFileSystem : IPoolFileSystem {
   }
 
   /// <summary>The cheap integrity pass: only files whose metadata deviates, or whose checksum a write marked stale.</summary>
-  public IReadOnlyList<IntegrityIssue> RunQuickScrub() => this._integrity.QuickScan(this._Invalidate);
+  public IReadOnlyList<IntegrityIssue> RunQuickScrub() {
+    var issues = this._integrity.QuickScan(this._Invalidate);
+    this._NoticeIssues(issues);
+    return issues;
+  }
 
   /// <summary>Applies the configured trash retention and size cap, purging oldest first (§6.14).</summary>
   public int PurgeTrash() {
@@ -903,7 +1009,9 @@ public sealed class PoolFileSystem : IPoolFileSystem {
     var retention = DurationSpec.Parse(trashConfig?.Retention ?? "7d");
     var maxSizeSpec = SizeSpec.Parse(trashConfig?.MaxSize ?? "5%");
     var maxSize = maxSizeSpec.ResolveBytes(this.StatFs().BytesTotal);
-    return this._trash.Purge(retention, maxSize);
+    var purged = this._trash.Purge(retention, maxSize);
+    this._Notice(Changes.ChangeKind.BinEmptied, null, purged);
+    return purged;
   }
 
   /// <summary>Restores a trashed item to its original path and re-establishes its duplication level (FR-TRASH).</summary>
@@ -2627,6 +2735,8 @@ public sealed class PoolFileSystem : IPoolFileSystem {
     this._writeWatch.Changed(fromNormalized);
     this._writeWatch.Changed(toNormalized);
     this._integrity.RenameFile(fromNormalized, toNormalized);
+    this.Damaged.Remove(toNormalized); // the file that had this name is gone
+    this.Damaged.Rename(fromNormalized, toNormalized);
 
     // a member that is away keeps the replaced file under the new name: the rename it replays finds
     // the name taken and drops the file that was moved there
@@ -2728,6 +2838,7 @@ public sealed class PoolFileSystem : IPoolFileSystem {
 
     this._journal.Complete(sequence, JournalOp.Rename);
     this._integrity.RenameSubtree(fromNormalized, toNormalized);
+    this.Damaged.Rename(fromNormalized, toNormalized);
     this._missed.RenameSubtree(fromNormalized, toNormalized);
     this._handles.RenameSubtree(fromNormalized, toNormalized);
     this._shadow.Rename(fromNormalized, toNormalized);
@@ -2779,6 +2890,7 @@ public sealed class PoolFileSystem : IPoolFileSystem {
       foreach (var path in paths)
         this._pinned[path] = 0;
 
+      this._Notice(Changes.ChangeKind.SnapshotTaken, taken.Name, 1);
       return taken;
     } finally {
       this._snapshotTaking.ExitWriteLock();
@@ -2899,6 +3011,7 @@ public sealed class PoolFileSystem : IPoolFileSystem {
     foreach (var expired in scheduled.Take(Math.Max(0, scheduled.Count - keep))) {
       DriveBender.Logger($" - Scheduled snapshot '{expired.Name}' dropped: {keep} are kept");
       this._snapshots.Delete(expired.Id);
+      this._Notice(Changes.ChangeKind.SnapshotDeleted, expired.Name, 1);
     }
 
     if (scheduled.Count > keep)
@@ -2908,8 +3021,11 @@ public sealed class PoolFileSystem : IPoolFileSystem {
   /// <summary>Forgets a snapshot and releases whatever only it was holding.</summary>
   public int DeleteSnapshot(Guid id) {
     this._RequireWritable();
+    var name = this._snapshots.List().FirstOrDefault(s => s.Id == id)?.Name;
     var released = this._snapshots.Delete(id);
     this._RebuildPinned();
+    if (name != null)
+      this._Notice(Changes.ChangeKind.SnapshotDeleted, name, 1);
     return released;
   }
 
@@ -2946,6 +3062,7 @@ public sealed class PoolFileSystem : IPoolFileSystem {
         $"[Warning]Snapshot store is over its {reserve:N0}-byte reserve — dropping '{snapshot.Name}' "
         + $"({snapshot.CreatedUtc:u}), the oldest");
       this._snapshots.Delete(snapshot.Id);
+      this._Notice(Changes.ChangeKind.SnapshotDeleted, snapshot.Name, 1);
     }
   }
 
@@ -3477,8 +3594,10 @@ public sealed class PoolFileSystem : IPoolFileSystem {
     if (this._writeBuffer.IsDirty(normalized))
       return;
 
-    foreach (var issue in this._integrity.ScrubFile(normalized, this._Invalidate))
+    var issues = this._integrity.ScrubFile(normalized, this._Invalidate);
+    foreach (var issue in issues)
       this._activity.Publish(ActivityKind.Scrub, issue.Path, reason: $"{issue.Kind}: {issue.Message}");
+    this._NoticeIssues(issues);
   }
 
   /// <summary>
@@ -3541,7 +3660,7 @@ public sealed class PoolFileSystem : IPoolFileSystem {
     Interlocked.Increment(ref this._repairsInFlight);
     ThreadPool.QueueUserWorkItem(_ => {
       try {
-        this.RepairBlocks(path, found);
+        this._Notice(Changes.ChangeKind.Repaired, path, this.RepairBlocks(path, found) > 0 ? 1 : 0);
       } catch (Exception e) {
         DriveBender.Logger($"[Warning]Repairing damaged shards of '{path}' did not complete: {e.Message}; the scrub will retry it");
       } finally {
@@ -3565,24 +3684,8 @@ public sealed class PoolFileSystem : IPoolFileSystem {
     var copies = this._placement.ResolveCopies(normalized);
     var total = 0;
     foreach (var copy in copies) {
-      if (only != null && !only.Contains(copy) || copy.Volume.Stat(normalized, copy.Shadow) is not { } meta
-          || this._blocks.IndexFor(copy, normalized, meta) is not { } index)
-        continue;
-
       // every stripe again, from this copy, now that nothing can change it
-      var stillBad = new List<(int Stripe, int Shard)>();
-      using (var stream = copy.Volume.OpenRead(normalized, copy.Shadow))
-        for (var stripe = 0; stripe < index.StripeCount; ++stripe) {
-          var length = BlockIndex.StripeLength(index.Length, stripe);
-          var bytes = new byte[length];
-          stream.Seek(BlockIndex.StripeStart(stripe), SeekOrigin.Begin);
-          var read = 0;
-          while (read < length && stream.Read(bytes, read, length - read) is var got and > 0)
-            read += got;
-          stillBad.AddRange(this._blocks.Check(copy, normalized, BlockIndex.StripeStart(stripe), bytes.AsSpan(0, read)));
-        }
-
-      if (stillBad.Count == 0)
+      if (only != null && !only.Contains(copy) || this._DamagedShards(copy, normalized) is not { Count: > 0 } stillBad)
         continue;
 
       if (!this.IsMounted)
@@ -3600,6 +3703,26 @@ public sealed class PoolFileSystem : IPoolFileSystem {
     }
 
     return total;
+  }
+
+  /// <summary>Reads a whole copy and compares it with its block index; null when it has none.</summary>
+  private List<(int Stripe, int Shard)>? _DamagedShards(PhysicalCopy copy, string normalized) {
+    if (copy.Volume.Stat(normalized, copy.Shadow) is not { } meta || this._blocks.IndexFor(copy, normalized, meta) is not { } index)
+      return null;
+
+    var damaged = new List<(int Stripe, int Shard)>();
+    using var stream = copy.Volume.OpenRead(normalized, copy.Shadow);
+    for (var stripe = 0; stripe < index.StripeCount; ++stripe) {
+      var length = BlockIndex.StripeLength(index.Length, stripe);
+      var bytes = new byte[length];
+      stream.Seek(BlockIndex.StripeStart(stripe), SeekOrigin.Begin);
+      var read = 0;
+      while (read < length && stream.Read(bytes, read, length - read) is var got and > 0)
+        read += got;
+      damaged.AddRange(this._blocks.Check(copy, normalized, BlockIndex.StripeStart(stripe), bytes.AsSpan(0, read)));
+    }
+
+    return damaged;
   }
 
   /// <summary>The correct bytes of a range: from another copy that its own index vouches for there, else from parity.</summary>
@@ -4355,6 +4478,9 @@ public sealed class PoolFileSystem : IPoolFileSystem {
         this._QueueShardRepair(path, damaged);
         return rebuilt; // not cached: the next read goes to the repaired copies
       }
+
+      if (this.Damaged.Add(path, this._LookOf(path)))
+        this._Notice(Changes.ChangeKind.RepairFailed, path, 1);
 
       throw new PoolFsException(PoolFsError.IoError,
         $"'{path}' is damaged at block {blockIndex} on every copy, beyond what its parity can repair — refusing to serve damaged data");

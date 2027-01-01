@@ -984,7 +984,11 @@ is an answer of its own: it is never shown as zero, as good or as empty.
   `GET /api/pool/overview/files?pool=[&disk=]` the names, `POST /api/pool/overview/count?pool=` counts now.
 - **`FR-UI-ALARMS`** An alarm has a level (critical, warning), a beginning and an end. One that ends and
   begins again within 24 hours is one entry with a count. An acknowledged alarm is quiet until its level
-  rises or it begins anew after those 24 hours. The alarms are kept across restarts.
+  rises above the acknowledged one or it begins anew after those 24 hours. The alarms are kept across
+  restarts. The process of the mounted pool judges them, a pool that is not mounted keeps them as they
+  were; only the stop without an unmount is noticed by whoever next looks at the mounts. What is not known
+  (no count yet, health that cannot be read) neither begins nor ends an alarm.
+  `GET /api/pool/alarms?pool=` lists them, `POST /api/pool/alarms/acknowledge?pool=&id=` makes one quiet.
 
   | Alarm | Level | Begins | Ends |
   | --- | --- | --- | --- |
@@ -1002,7 +1006,11 @@ is an answer of its own: it is never shown as zero, as good or as empty.
   one token and no accounts, so it cannot say who. Logged are settings, roles and limits; members added,
   removed, replaced, lost and returned; mounts and unmounts; repairs with their result; snapshots taken
   and deleted; and the emptying of the bin. A secret never gets in: a credential appears by its
-  name, and the account and password in a member's address are cut out.
+  name, the account and password in a member's address and everything after its `?` are cut out, and the
+  value of a setting whose name speaks of a password, secret, token or key is not written. An unmount
+  nobody asked for through the program has "not known" for its author. The repairs which the pool makes by
+  itself are summed up, one entry a minute at most. `GET /api/pool/changes?pool=[&kind=][&limit=]` gives
+  the newest first, `GET /api/pool/changes/export?pool=[&kind=]` all of them as CSV.
 - **`FR-UI-CHARTS`** Ranges from one hour to everything there is. A gap stays a gap. A condensed point
   shows its lowest and highest value. Response time is shown as median and 95th percentile, each as the
   upper bound of its class ("up to 8 ms"). Lost and returned members, repairs and changed settings are
@@ -1024,7 +1032,7 @@ is an answer of its own: it is never shown as zero, as good or as empty.
 | Operations under way (time spent in calls / time passed) and held back by limits, per member | every 5 s | as above | see above |
 | Copy count: files, bytes and largest file per combination of physical disks and level asked for | see below | the last result; files and bytes with too few copies also in the history | lists every folder: 1.1 s per 100,000 files with two copies (SSD, names cached) |
 | Alarms | judged once a second, from what is already measured | the open ones and 1000 ended ones | below 1 MB |
-| Change log | on each change | the newest 8 MiB per pool | one line per change |
+| Change log | on each change | the newest 8 MiB per pool, in files of 1 MiB | one line per change |
 
 - **Why classes.** A percentile cannot be averaged, operations per class can: the 95th percentile of
   a year is as exact as that of a minute. The average response time of §6.16 is a smoothed one, made for
@@ -1060,7 +1068,11 @@ is an answer of its own: it is never shown as zero, as good or as empty.
 | `FR-UI-FORECAST` | 2 copies, disks with 4 TB and 1 TB free | the room is asked for | 1 TB of files, not 2.5 TB |
 | `FR-UI-ALARMS` | a disk that drops out ten times in an hour | the alarms are opened | one entry, count 10, with its first beginning |
 | `FR-UI-ALARMS` | an acknowledged health warning | the disk is classified as failing | the alarm is back, critical |
-| `FR-UI-CHANGES` | a share whose address holds a password | it is added and its limit is changed | both entries are there, the password is in no file |
+| `FR-UI-ALARMS` | an open, an ended and an acknowledged alarm | the pool and the dashboard are started again | all three are as they were |
+| `FR-UI-ALARMS` | a mounted pool whose process is killed | the dashboard looks at the mounts | critical: stopped without an unmount; it ends with the next mount |
+| `FR-UI-ALARMS` | a file damaged on every copy | it is deleted, or written anew | "repair failed" ends; renaming it changes nothing |
+| `FR-UI-CHANGES` | two processes write at once, and one was killed in the middle of a line | the log is read | every whole entry is there, only the torn one is missing |
+| `FR-UI-CHANGES` | a share whose address holds a password | it is added and its limit is changed | both entries are there, the password is neither in the log nor in its export |
 | `FR-UI-CHARTS` | a member silent for an hour | the day is shown | a gap in its line, not a zero |
 | `FR-UI-CHARTS` | 990 operations of 1 ms and 10 of 200 ms in a minute | the minute is shown | median and 95th percentile up to 1 ms, and the 10 in their class |
 | `FR-UI-COMPARE` | an SSD and a hard disk | they are compared | both charts have the same scale and unit |

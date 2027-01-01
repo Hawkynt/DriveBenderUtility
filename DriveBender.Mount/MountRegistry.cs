@@ -1,5 +1,6 @@
 using System.Text.Json;
 using DivisonM.Vfs;
+using DivisonM.Vfs.Changes;
 
 namespace DivisonM.Mount;
 
@@ -19,7 +20,13 @@ public sealed record MountEntry {
 /// invocation writes that stop-file to trigger a clean unmount (which flushes dirty
 /// state, FR-CLEAN-UNMOUNT) rather than killing the process.
 /// </summary>
-public sealed class MountRegistry(IHostEnvironment host) {
+/// <param name="actor">For whom this process works: who an operation or an unmount requested here is logged for.</param>
+/// <param name="stopped">Told about each mount whose process is gone though nobody unmounted it.</param>
+public sealed class MountRegistry(IHostEnvironment host, Actor? actor = null, Action<MountEntry>? stopped = null) {
+
+  private const string _BY = "by:";
+
+  public Actor Actor { get; } = actor ?? Actor.Unknown;
 
   private string _Directory => Path.Combine(host.ConfigRoot, "mounts");
   private bool _secured;
@@ -158,12 +165,12 @@ public sealed class MountRegistry(IHostEnvironment host) {
   /// </summary>
   public void RequestOp(Guid poolId, string id, string op) {
     this._EnsureSecureDir();
-    host.WriteAllTextAtomic(this._OpPath(poolId, id), op);
+    host.WriteAllTextAtomic(this._OpPath(poolId, id), $"{_BY}{Origin.Write(this.Actor)}\n{op}");
   }
 
   /// <summary>The pool process consumes its pending operation requests (checked each pump tick).</summary>
-  public IReadOnlyList<(string id, string op)> ConsumeOps(Guid poolId) {
-    var results = new List<(string, string)>();
+  public IReadOnlyList<(string id, string op, Actor by)> ConsumeOps(Guid poolId) {
+    var results = new List<(string, string, Actor)>();
     var prefix = $"{poolId:D}.op-";
     foreach (var file in host.EnumerateFiles(this._Directory, $"{poolId:D}.op-*.json")) {
       var name = Path.GetFileName(file);
@@ -176,7 +183,11 @@ public sealed class MountRegistry(IHostEnvironment host) {
         continue; // racing writer — next tick
       }
 
-      results.Add((id, op));
+      var by = Actor.Unknown;
+      if (op.StartsWith(_BY, StringComparison.Ordinal) && op.IndexOf('\n') is > 0 and var end)
+        (by, op) = (Origin.Read(op[_BY.Length..end]), op[(end + 1)..].TrimStart());
+
+      results.Add((id, op, by));
     }
 
     return results;
@@ -279,7 +290,16 @@ public sealed class MountRegistry(IHostEnvironment host) {
 
   public void RequestStop(Guid poolId) {
     this._EnsureSecureDir();
-    host.WriteAllTextAtomic(this._StopPath(poolId), DateTime.UtcNow.ToString("O"));
+    host.WriteAllTextAtomic(this._StopPath(poolId), Origin.Write(this.Actor));
+  }
+
+  /// <summary>Who asked for the unmount; not known when nobody did through the program.</summary>
+  public Actor StopRequestedBy(Guid poolId) {
+    try {
+      return this.StopRequested(poolId) ? Origin.Read(host.ReadAllText(this._StopPath(poolId)).Trim()) : Actor.Unknown;
+    } catch (IOException) {
+      return Actor.Unknown;
+    }
   }
 
   public IReadOnlyList<MountEntry> List() {
@@ -306,7 +326,11 @@ public sealed class MountRegistry(IHostEnvironment host) {
 
       // prune stale entries whose mounting process is gone
       if (!_ProcessAlive(entry.ProcessId)) {
+        if (!host.FileExists(file))
+          continue; // unmounted between the two looks
+
         this.Unregister(entry.PoolId);
+        stopped?.Invoke(entry);
         continue;
       }
 
