@@ -3061,3 +3061,9 @@ ends with "over-commit the 'cacheHost.maxTotal' ceiling". Setting a smaller cach
 
 `/api/pool/purge` wraps the ticket of its job once too often, so the page takes the purge for finished at once
 and shows neither its progress nor its failure. Read in the code, not repaired.
+
+### Open: a restore with `sudo` while the pool is not mounted makes root's copies (Linux)
+
+`--owner` belongs to the mount. `sudo dbmount pool-restore` on a pool that is not mounted writes the missing
+copies as root. The pool shows them as the user's all the same; on the disk they are root's until the file is
+written again. Read in the code, not repaired.
