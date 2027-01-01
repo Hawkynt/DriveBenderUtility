@@ -414,12 +414,6 @@ public sealed class FuseAdapter(IPoolFileSystem pool) : IFuseOperations {
 /// <summary>Hosts a pool behind libfuse at a directory mountpoint (FR-MOUNT-FSTAB, §6.12).</summary>
 public static class LinuxFuseMountHost {
 
-  /// <summary>Shows the files of the pool as those of a user, where root mounts it for them.</summary>
-  public static void ShowAs(uint uid, uint gid) {
-    FuseAdapter.NativeUid = uid;
-    FuseAdapter.NativeGid = gid;
-  }
-
   static LinuxFuseMountHost() {
     // Resolve libfuse3 across releases: distros ship only the versioned SONAME, and it changed with
     // the library ABI — libfuse3.so.3 up to 3.16, libfuse3.so.4 from 3.17 (e.g. current Arch). The
@@ -460,9 +454,10 @@ public static class LinuxFuseMountHost {
   /// <summary>How often the stop watcher looks for an unmount request; a file-exists check, so it can be brisk.</summary>
   private static readonly TimeSpan _STOP_POLL = TimeSpan.FromMilliseconds(250);
 
-  public static int Run(PoolFileSystem fs, string target, bool readOnly, Action? onMounted = null, Func<bool>? stopRequested = null, Action? onUnmounted = null, Action? onTick = null) {
-    FuseAdapter.NativeUid = _GetId("-u");
-    FuseAdapter.NativeGid = _GetId("-g");
+  public static int Run(PoolFileSystem fs, string target, bool readOnly, Action? onMounted = null, Func<bool>? stopRequested = null, Action? onUnmounted = null, Action? onTick = null, (uint Uid, uint Gid)? owner = null) {
+    // whose files the pool shows: who mounts it, or the user root mounts it for
+    FuseAdapter.NativeUid = owner?.Uid ?? _GetId("-u");
+    FuseAdapter.NativeGid = owner?.Gid ?? _GetId("-g");
 
     fs.Mount(new(target, readOnly));
     var scheduler = fs.CreateScheduler();

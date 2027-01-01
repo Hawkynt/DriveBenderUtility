@@ -444,13 +444,12 @@ internal static class MountCommand {
     if (!OperatingSystem.IsLinux())
       return _Fail(registry, pool.PoolId, "Mounting is supported on Windows (WinFsp build) and Linux (FUSE); this platform has no adapter.", 3);
 
+    var owner = SystemdFiles.Owner(options.Owner);
     if (options.Owner != null) {
-      if (SystemdFiles.Owner(options.Owner) is not var (uid, gid))
+      if (owner == null)
         return _Fail(registry, pool.PoolId, $"'{options.Owner}' is no owner; give the numbers of a user and a group, as in 1000:1000.", 1);
       if (!Environment.IsPrivilegedProcess)
         return _Fail(registry, pool.PoolId, "Only root can mount a pool for another user; leave --owner out.", 1);
-
-      Linux.LinuxFuseMountHost.ShowAs(uid, gid);
     }
 
     if (!Linux.LinuxFuseMountHost.IsFuseAvailable())
@@ -479,7 +478,7 @@ internal static class MountCommand {
     MetricsLoop? fuseMetricsLoop = null;
     CopyCountLoop? fuseCopies = null;
     PoolWatch? fuseWatch = null;
-    return Linux.LinuxFuseMountHost.Run(fs, target, options.ReadOnly,
+    return Linux.LinuxFuseMountHost.Run(fs, target, options.ReadOnly, owner: owner,
       onMounted: () => {
         registry.Register(fuseEntry);
         var copies = fuseCopies = new(host, fs, pool.Manifest);

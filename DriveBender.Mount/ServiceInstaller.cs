@@ -111,7 +111,7 @@ internal static class ServiceInstaller {
       Console.WriteLine($"Installed systemd unit '{unitPath}' and /sbin/mount.drivebender.");
       Console.WriteLine("Run: systemctl daemon-reload");
       Console.WriteLine($"Enable this pool at boot with: systemctl enable --now drivebender-pool@{instance}.service");
-      Console.WriteLine($"Or add to /etc/fstab: {Path.Combine(store.RegistryDirectory, instance + ".json")}  <mountpoint>  fuse.drivebender  defaults,_netdev  0 0");
+      Console.WriteLine($"Or add to /etc/fstab: {Path.Combine(store.RegistryDirectory, instance + ".json")}  <mountpoint>  fuse.drivebender  {(user is var (uid, gid) ? $"uid={uid},gid={gid}" : "defaults")},_netdev  0 0");
       return 0;
     } catch (UnauthorizedAccessException) {
       Console.Error.WriteLine("install-systemd needs root — re-run with sudo.");
