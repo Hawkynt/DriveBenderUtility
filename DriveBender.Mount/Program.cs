@@ -3,6 +3,7 @@ using CommandLine;
 using DivisonM;
 using DivisonM.Backends;
 using DivisonM.Vfs;
+using DivisonM.Vfs.Changes;
 using Hawkynt.CloudStorage.OAuth;
 
 namespace DivisonM.Mount;
@@ -31,8 +32,9 @@ internal static class Program {
     var registry = BackendRegistry.CreateDefault(host);
     using var remoteResolver = new BackendMemberResolver(registry, credentialStore);
     var provider = new PoolProvider(host, store, [new JsonManifestSource(store), new NativeScanSource(host)], remoteResolver: remoteResolver);
-    var lifecycle = new PoolLifecycle(host, store);
-    var mountRegistry = new MountRegistry(host);
+    var actor = Origin.OfProcess(args);
+    var lifecycle = new PoolLifecycle(host, store, new(host.ConfigRoot, actor));
+    var mountRegistry = new MountRegistry(host, actor, entry => StoppedPools.Note(host, entry));
 
     // the object-based ParseArguments overload — the generic MapResult caps at 16 verbs, we have more
     var verbTypes = new[] {
@@ -102,7 +104,7 @@ internal static class Program {
     var store = new ManifestStore(patient);
     var provider = new PoolProvider(patient, store, [new JsonManifestSource(store), new NativeScanSource(patient)],
       remoteResolver: new PatientRemoteResolver(remoteResolver, _REMOTE_PATIENCE));
-    return new ServeCommand(patient, store, provider, new PoolLifecycle(patient, store), lifecycle, remoteResolver, credentials, mountRegistry).Run(options);
+    return new ServeCommand(patient, store, provider, new PoolLifecycle(patient, store, new(host.ConfigRoot, mountRegistry.Actor)), lifecycle, remoteResolver, credentials, mountRegistry).Run(options);
   }
 
   /// <summary>Accepts the documented two-token form (`dbmount pool create …`) by folding it into the internal "pool-create" verb.</summary>

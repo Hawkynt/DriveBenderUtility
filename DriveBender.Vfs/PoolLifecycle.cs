@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using DivisonM.Vfs.Changes;
 
 namespace DivisonM.Vfs;
 
@@ -29,7 +30,8 @@ public sealed class MemberClaimConflictException(string message, string path, Gu
 /// member markers) and initialises each member's marker folder; it never destroys
 /// pre-existing data in a chosen folder without explicit force (SAFE-NONDESTRUCTIVE).
 /// </summary>
-public sealed class PoolLifecycle(IHostEnvironment host, ManifestStore store) {
+/// <param name="changes">Logs what is changed (FR-UI-CHANGES).</param>
+public sealed class PoolLifecycle(IHostEnvironment host, ManifestStore store, ChangeRecorder? changes = null) {
 
   public sealed record MemberSpec(string Path, MemberRole Role = MemberRole.Capacity, string? Label = null, long ReserveBytes = 0, bool Network = false, string? Credential = null);
 
@@ -77,7 +79,16 @@ public sealed class PoolLifecycle(IHostEnvironment host, ManifestStore store) {
     };
 
     DriveBender.Logger($"Creating manifest pool '{name}' ({poolId}) with {definitions.Count} member(s)");
-    return store.Save(manifest);
+    var saved = store.Save(manifest);
+    changes?.Record(saved.PoolId, [new(ChangeKind.PoolCreated, name), .. ManifestChanges.Between(saved with { Members = [], Mount = null }, saved)]);
+    return saved;
+  }
+
+  /// <summary>Saves an edited manifest and logs what is different.</summary>
+  private PoolManifest _Save(PoolManifest before, PoolManifest edited, Guid? replacedBy = null) {
+    var saved = store.Save(edited);
+    changes?.Record(saved.PoolId, ManifestChanges.Between(before, saved, replacedBy));
+    return saved;
   }
 
   /// <summary>Imports an external manifest file: validates, persists to the registry and initialises reachable members.</summary>
@@ -88,7 +99,10 @@ public sealed class PoolLifecycle(IHostEnvironment host, ManifestStore store) {
         this._EnsureMemberFolderUsable(member.Path, manifest.PoolId, force, memberId: member.MemberId);
 
     DriveBender.Logger($"Importing manifest pool '{manifest.Name}' ({manifest.PoolId})");
-    return store.Save(manifest);
+    var before = store.TryLoadRegistry(manifest.PoolId) ?? manifest with { Members = [] };
+    var saved = store.Save(manifest);
+    changes?.Record(saved.PoolId, [new(ChangeKind.PoolImported, saved.Name), .. ManifestChanges.Between(before, saved)]);
+    return saved;
   }
 
   /// <summary>
@@ -100,7 +114,9 @@ public sealed class PoolLifecycle(IHostEnvironment host, ManifestStore store) {
       throw new ManifestException($"Pool '{pool.Name}' is already an explicit manifest pool");
 
     DriveBender.Logger($"Adopting native pool '{pool.Name}' ({pool.PoolId}) into an explicit manifest (in place, no data moved)");
-    return store.Save(pool.Manifest);
+    var saved = store.Save(pool.Manifest);
+    changes?.Record(saved.PoolId, new ChangeNote(ChangeKind.PoolAdopted, saved.Name));
+    return saved;
   }
 
   /// <summary>
@@ -185,8 +201,8 @@ public sealed class PoolLifecycle(IHostEnvironment host, ManifestStore store) {
       }],
     };
 
-    DriveBender.Logger($"Adding member '{path}' to pool '{manifest.Name}'");
-    return store.Save(updated);
+    DriveBender.Logger($"Adding member '{Secrets.Cut(path)}' to pool '{manifest.Name}'");
+    return this._Save(manifest, updated);
   }
 
   /// <summary>
@@ -207,8 +223,8 @@ public sealed class PoolLifecycle(IHostEnvironment host, ManifestStore store) {
     };
 
     this._ValidateOrThrow(updated); // a role change that contradicts tiers.*.members must fail now, not at mount
-    DriveBender.Logger($"Member '{member.Label ?? member.Path}' of pool '{manifest.Name}' is now role '{role}'");
-    return store.Save(updated);
+    DriveBender.Logger($"Member '{Secrets.NameOf(member)}' of pool '{manifest.Name}' is now role '{role}'");
+    return this._Save(manifest, updated);
   }
 
   /// <summary>
@@ -245,14 +261,15 @@ public sealed class PoolLifecycle(IHostEnvironment host, ManifestStore store) {
     };
 
     DriveBender.Logger(limits.Any
-      ? $"Member '{member.Label ?? member.Path}' of pool '{manifest.Name}' is now rate-limited"
-      : $"Member '{member.Label ?? member.Path}' of pool '{manifest.Name}' is no longer rate-limited");
+      ? $"Member '{Secrets.NameOf(member)}' of pool '{manifest.Name}' is now rate-limited"
+      : $"Member '{Secrets.NameOf(member)}' of pool '{manifest.Name}' is no longer rate-limited");
 
-    return store.Save(updated);
+    return this._Save(manifest, updated);
   }
 
   /// <summary>Removes a member from the manifest; its data stays untouched — only our sidecars are removed.</summary>
-  public PoolManifest RemoveMember(PoolManifest manifest, Guid memberId) {
+  /// <param name="replacedBy">The member that took its place, for the log.</param>
+  public PoolManifest RemoveMember(PoolManifest manifest, Guid memberId, Guid? replacedBy = null) {
     var member = manifest.FindMember(memberId)
                  ?? throw new ManifestException($"Pool '{manifest.Name}' has no member '{memberId}'");
 
@@ -266,8 +283,8 @@ public sealed class PoolLifecycle(IHostEnvironment host, ManifestStore store) {
     else if (host.DirectoryExists(member.Path))
       DriveBender.Logger($"[Warning]Leaving sidecars on '{member.Path}' — its marker does not identify pool '{manifest.Name}' (path may now point elsewhere)");
 
-    DriveBender.Logger($"Removing member '{member.Path}' from pool '{manifest.Name}' (data stays in place)");
-    return store.Save(manifest with { Members = [.. manifest.Members.Where(m => m.MemberId != memberId)] });
+    DriveBender.Logger($"Removing member '{Secrets.Cut(member.Path)}' from pool '{manifest.Name}' (data stays in place)");
+    return this._Save(manifest, manifest with { Members = [.. manifest.Members.Where(m => m.MemberId != memberId)] }, replacedBy);
   }
 
   /// <summary>
@@ -382,7 +399,7 @@ public sealed class PoolLifecycle(IHostEnvironment host, ManifestStore store) {
     var updated = manifest with { Defaults = JsonSerializer.SerializeToElement(defaults) };
     this._ValidateOrThrow(updated); // never persist a config that would refuse the next mount
     DriveBender.Logger($"Set duplication of pool '{manifest.Name}'{(string.IsNullOrWhiteSpace(folderGlob) ? "" : $" for '{folderGlob}'")} to {level} cop{(level == 1 ? "y" : "ies")} (effective on next mount)");
-    return store.Save(updated);
+    return this._Save(manifest, updated);
   }
 
   /// <summary>Validates a manifest's effective config exactly as the next mount would, so a lifecycle edit can never leave the pool unmountable.</summary>
@@ -422,7 +439,7 @@ public sealed class PoolLifecycle(IHostEnvironment host, ManifestStore store) {
     ConfigValidator.ValidateTierAssignments(updated, effective);
 
     DriveBender.Logger($"Updated settings of pool '{manifest.Name}' (effective on next mount)");
-    return store.Save(updated);
+    return this._Save(manifest, updated);
   }
 
   /// <summary>
@@ -440,7 +457,7 @@ public sealed class PoolLifecycle(IHostEnvironment host, ManifestStore store) {
     var updated = manifest with { Mount = trimmed == null && manifest.Mount?.ReadOnly != true ? null : mount };
 
     DriveBender.Logger($"Set mount location of pool '{manifest.Name}' to '{trimmed ?? "(none)"}' (effective on next mount)");
-    return store.Save(updated);
+    return this._Save(manifest, updated);
   }
 
   /// <summary>
@@ -454,6 +471,7 @@ public sealed class PoolLifecycle(IHostEnvironment host, ManifestStore store) {
 
     var recovered = store.Reconcile(mirror.PoolId, [memberPath]) ?? mirror;
     DriveBender.Logger($"Recovered pool '{recovered.Name}' ({recovered.PoolId}) into the registry from the mirror at '{memberPath}'");
+    changes?.Record(recovered.PoolId, new ChangeNote(ChangeKind.PoolRecovered, recovered.Name));
     return recovered;
   }
 
@@ -467,6 +485,7 @@ public sealed class PoolLifecycle(IHostEnvironment host, ManifestStore store) {
       throw new ManifestException($"'{manifest.Name}' is a native pool discovered from its drives — it has no registry entry to forget; detach its drives or delete it instead");
 
     store.DeleteRegistryEntry(manifest.PoolId);
+    changes?.Record(manifest.PoolId, new ChangeNote(ChangeKind.PoolForgotten, manifest.Name)); // its history stays, and with it this log
     DriveBender.Logger($"Forgot pool '{manifest.Name}' ({manifest.PoolId}) — removed from this machine's registry; on-media markers and data untouched");
   }
 

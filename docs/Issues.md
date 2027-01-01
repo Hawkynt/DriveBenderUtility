@@ -3000,6 +3000,14 @@ made a member slow for the second a measurement counts, longer than the whole te
 put into one flush reproduced it (2 / 18). Operations are timed on the clock that was passed in, and the
 test uses one that stands still. How a pool in use places files has not changed.
 
+### Resolved: a file restored with its old time was accepted as edited on every scrub
+When a file was replaced behind the pool's back by a version with an older time (a restored backup, `cp -p`),
+the scrub accepted it, but the new checksum never reached the disk: saving merges with the file there, and the
+entry with the newer time won, which was the outdated one. So each scrub reported the edit again, and the file
+had no valid checksum by which rot could be told from an edit. What an instance records now wins as long as the
+entry it replaced is still the one on disk. A test found it on 2027-01-01, the date it had used for "later than
+now"; the other tests with such a date use 2099.
+
 ### Open (seen once by CI on Windows): a copy on a returned disk did not converge within two minutes
 
 `Eject_GivenAMemberReturnsWhileIoIsInFlight` failed once on commit `cb32a07`, which has the repair of the

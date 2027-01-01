@@ -1,5 +1,6 @@
 ﻿using DivisonM.Backends;
 using DivisonM.Vfs;
+using DivisonM.Vfs.Changes;
 using DivisonM.Vfs.Engine;
 
 namespace DivisonM.Mount;
@@ -59,6 +60,9 @@ internal static class PoolOpsCommand {
     var config = ConfigResolver.ResolveEffective(host.FileExists(globalPath) ? host.ReadAllText(globalPath) : null, pool.Manifest.Defaults?.GetRawText());
     return folder => Math.Max(1, ConfigResolver.ResolveForFolder(config, folder).Duplication ?? 1);
   }
+
+  /// <summary>Logs what is done to a pool that is not mounted; of a mounted one its own process keeps the log.</summary>
+  private static ChangeRecorder _Recorder(IHostEnvironment host, MountRegistry registry) => new(host.ConfigRoot, registry.Actor);
 
   /// <summary>Each online member's role, so the moving service knows which members are idle (fill first) and read-only (never).</summary>
   private static IReadOnlyDictionary<Guid, MemberRole> _RolesOf(IReadOnlyList<(PoolMemberDefinition def, IVolumeIO io)> online)
@@ -173,6 +177,7 @@ internal static class PoolOpsCommand {
   public static int Health(IHostEnvironment host, IPoolProvider provider, BackendMemberResolver remoteResolver, MountRegistry registry, PoolHealthOptions options) {
     // Only --fix writes; a plain check reads the members, which is what the mount is doing anyway.
     IDisposable? exclusive = null;
+    Guid? repaired = null;
     if (options.Fix) {
       var pools = provider.Discover();
       var target = Guid.TryParse(options.Pool, out var id)
@@ -190,11 +195,18 @@ internal static class PoolOpsCommand {
 
         if ((exclusive = _TakeEngineLock(registry, target)) == null)
           return ExitError;
+
+        repaired = target.PoolId;
       }
     }
 
     using var held = exclusive;
     var report = RunHealth(host, provider, remoteResolver, options.Pool, options.Fix, options.Deep);
+    if (options.Fix && repaired is { } poolId) {
+      var lost = report.IntegrityIssues.Where(i => i.Kind == IntegrityIssueKind.BitRotUnrecoverable).Select(i => i.Path).Distinct(PoolPaths.PathComparer).Count();
+      _Recorder(host, registry).Record(poolId, new ChangeNote(ChangeKind.Repaired, New: PoolWatch.Repairs(report.CopiesRepaired, report.FilesRepaired, lost)));
+    }
+
     if (options.Json) {
       Console.WriteLine(HealthReportJson(report));
       return report.Healthy ? 0 : 1;
@@ -257,6 +269,7 @@ internal static class PoolOpsCommand {
     var ios = online.Select(m => m.io).ToArray();
     var journal = new Journal(new MemberJournalStore(ios));
     var report = new MediaLifecycle(ios, journal, duplication, allowSamePhysical, admit, _RolesOf(online), levelOf: _LevelsOf(host, pool)).RestorePool();
+    _Recorder(host, registry).Record(pool.PoolId, new ChangeNote(ChangeKind.Repaired, New: PoolWatch.Repairs(report.CopiesCreated, 0)));
     if (options.Json) {
       Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(new { ok = true, copiesCreated = report.CopiesCreated }));
       return 0;
@@ -434,6 +447,8 @@ internal static class PoolOpsCommand {
     var total = ios.Where(io => io.BytesTotal > 0).Sum(io => io.BytesTotal);
     var maxSize = SizeSpec.Parse(config.Trash?.MaxSize ?? "5%").ResolveBytes(total);
     var purged = new PoolTrash(ios, new Journal(new MemberJournalStore(ios)), () => DateTime.UtcNow).Purge(retention, maxSize);
+    if (purged > 0)
+      _Recorder(host, registry).Record(pool.PoolId, new ChangeNote(ChangeKind.BinEmptied, New: $"{purged} removed"));
 
     Console.WriteLine($"Pool '{pool.Name}': purged {purged} item(s) past a {retention} retention or a {maxSize:N0}-byte bin.");
     return 0;
@@ -494,7 +509,7 @@ internal static class PoolOpsCommand {
     new MediaLifecycle(ios, journal, duplication, allowSamePhysical, admit, _RolesOf(online),
       [.. manifest.Members.Select(m => m.MemberId)]).Replace(oldMember.MemberId, replacement); // reconciles first, as remove-media does
 
-    lifecycle.RemoveMember(manifest, oldMember.MemberId);
+    lifecycle.RemoveMember(manifest, oldMember.MemberId, replacedBy: joined.MemberId);
     Console.WriteLine($"Replaced media '{oldMember.Label ?? oldMember.Path}' with '{options.New}' in pool '{pool.Name}'.");
     return 0;
   }

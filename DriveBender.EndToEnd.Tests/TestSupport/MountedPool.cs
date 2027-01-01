@@ -704,10 +704,19 @@ public sealed class MountedPool : IDisposable {
   /// DURABLE at the moment the lights went off.
   /// </summary>
   public void CrashAndRemount() {
+    this.Crash();
+    this.MountAgain();
+  }
+
+  /// <summary>The first half of <see cref="CrashAndRemount"/>: the process is gone and the pool stays down.</summary>
+  public void Crash() {
     DbMount.KillTree(this._mountProcess);
     this._mountProcess.WaitForExit(15_000);
-    this._mountProcess.Dispose();
+  }
 
+  /// <summary>Brings the pool back up after <see cref="Crash"/>.</summary>
+  public void MountAgain() {
+    this._mountProcess.Dispose();
     this._DetachStaleMount();
     this._StartMount();
   }

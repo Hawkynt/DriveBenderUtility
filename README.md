@@ -919,6 +919,10 @@ below the config root (every 5 s for 3 days, per minute for 30 days, per hour fo
 Its **Overview** says per pool whether anything has to be done: how many files have
 all their copies and which do not, what would be lost if a disk failed and whether
 the rest has room to repair it, which disk gets worse, and when the pool is full.
+Its **Alarms** say what is wrong and since when, until it is over or acknowledged,
+and list what was changed, by whom and when: settings with old and new value, members,
+mounts, repairs. Both are kept across restarts; the list can be exported as CSV and
+never holds a password or token.
 `DriveBender.App` is the cross-platform desktop shell that hosts that same page
 in a native WebView.
 
