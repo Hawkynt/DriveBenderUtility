@@ -454,9 +454,10 @@ public static class LinuxFuseMountHost {
   /// <summary>How often the stop watcher looks for an unmount request; a file-exists check, so it can be brisk.</summary>
   private static readonly TimeSpan _STOP_POLL = TimeSpan.FromMilliseconds(250);
 
-  public static int Run(PoolFileSystem fs, string target, bool readOnly, Action? onMounted = null, Func<bool>? stopRequested = null, Action? onUnmounted = null, Action? onTick = null) {
-    FuseAdapter.NativeUid = _GetId("-u");
-    FuseAdapter.NativeGid = _GetId("-g");
+  public static int Run(PoolFileSystem fs, string target, bool readOnly, Action? onMounted = null, Func<bool>? stopRequested = null, Action? onUnmounted = null, Action? onTick = null, (uint Uid, uint Gid)? owner = null) {
+    // whose files the pool shows: who mounts it, or the user root mounts it for
+    FuseAdapter.NativeUid = owner?.Uid ?? _GetId("-u");
+    FuseAdapter.NativeGid = owner?.Gid ?? _GetId("-g");
 
     fs.Mount(new(target, readOnly));
     var scheduler = fs.CreateScheduler();
@@ -533,7 +534,10 @@ public static class LinuxFuseMountHost {
       Unmount(target);
     };
 
-    var options = "fsname=drivebender,subtype=drivebender,default_permissions" + (readOnly ? ",ro" : "");
+    var options = "fsname=drivebender,subtype=drivebender,default_permissions" + (readOnly ? ",ro" : "")
+      // FUSE shows a mount to nobody but who made it. A pool root mounts at boot is for the users of the machine, and the
+      // kernel holds them to owner and mode (default_permissions); for others fusermount3 wants user_allow_other.
+      + (Environment.IsPrivilegedProcess ? ",allow_other" : "");
     var adapter = new FuseAdapter(fs);
     DriveBender.Logger($"Mounting pool at '{target}' via FUSE (unmount with: umount {target} or dbmount unmount {target})");
     var args = new List<string> { "dbmount", target, "-f", "-o", options };

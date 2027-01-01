@@ -12,7 +12,7 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-ExecStart=/opt/drivebenderutility/dbmount mount --manifest /etc/drivebenderutility/pools/%i.json
+ExecStart=/opt/drivebenderutility/dbmount mount --manifest /etc/drivebenderutility/pools/%i.json $DBMOUNT_OPTIONS
 Restart=on-failure
 RestartSec=10
 

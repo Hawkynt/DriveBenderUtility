@@ -7,7 +7,7 @@
 # fstab example:
 #   /etc/drivebenderutility/pools/media.json  /mnt/media  fuse.drivebender  defaults,_netdev,allow_other  0 0
 #
-# Options handled here: ro (read-only); everything else passes through to dbmount/FUSE.
+# Options handled here: ro (read-only), uid= and gid= (whose files the pool shows); others are ignored.
 # Install: copy to /sbin/mount.drivebender (and symlink /sbin/mount.fuse.drivebender), chmod 0755.
 
 set -e
@@ -17,12 +17,16 @@ TARGET="$2"
 shift 2 || true
 
 READONLY=""
+OWNER=""
 while [ $# -gt 0 ]; do
   case "$1" in
     -o)
       case ",$2," in
         *,ro,*) READONLY="--read-only" ;;
       esac
+      OWNER_UID=$(printf %s "$2" | tr , '\n' | sed -n 's/^uid=//p')
+      OWNER_GID=$(printf %s "$2" | tr , '\n' | sed -n 's/^gid=//p')
+      if [ -n "$OWNER_UID$OWNER_GID" ]; then OWNER="--owner ${OWNER_UID:-0}:${OWNER_GID:-0}"; fi
       shift 2
       ;;
     *)
@@ -36,7 +40,7 @@ command -v "$DBMOUNT" >/dev/null 2>&1 || DBMOUNT=/opt/drivebenderutility/dbmount
 
 # mount(8) expects the helper to return once the filesystem is up: run detached,
 # dbmount itself stays attached to the FUSE session and flushes on unmount.
-"$DBMOUNT" mount --manifest "$MANIFEST" --target "$TARGET" $READONLY &
+"$DBMOUNT" mount --manifest "$MANIFEST" --target "$TARGET" $READONLY $OWNER &
 
 # wait until the mountpoint is live (or the mounter died)
 for _ in $(seq 1 50); do

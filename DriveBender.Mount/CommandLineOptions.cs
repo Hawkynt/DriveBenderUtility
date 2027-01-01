@@ -238,6 +238,9 @@ public sealed class MountOptions {
   [Option('t', "target", HelpText = "Mount target; defaults to the manifest's mount.target.")]
   public string? Target { get; set; }
 
+  [Option("owner", HelpText = "Linux, mounting as root: the user whose files the pool shows, as <uid>:<gid>; root without it.")]
+  public string? Owner { get; set; }
+
   [Option("read-only", HelpText = "Mount read-only.")]
   public bool ReadOnly { get; set; }
 
@@ -262,8 +265,11 @@ public sealed class UninstallServiceOptions {
 
 [Verb("install-systemd", HelpText = "Install the systemd unit + mount.drivebender fstab helper on Linux (FR-MOUNT-FSTAB).")]
 public sealed class InstallSystemdOptions {
-  [Option("manifest", Required = true, HelpText = "Manifest path or pool id/name (for the enable hint).")]
+  [Option("manifest", Required = true, HelpText = "Manifest path or pool id/name.")]
   public string Manifest { get; set; } = "";
+
+  [Option("owner", HelpText = "The user whose files the pool shows, as <uid>:<gid>; whoever called sudo without it.")]
+  public string? Owner { get; set; }
 }
 
 [Verb("register-shell", HelpText = "Register the right-click \"mount\" action for *.dbpool.json manifests (Windows, FR-MOUNT-WIN-GUI).")]
