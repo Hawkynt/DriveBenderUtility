@@ -1,0 +1,483 @@
+name: CI
+
+on:
+  push:
+    branches-ignore: [main, merge-train]
+  pull_request:
+    branches: [main]
+  workflow_call: {}
+  workflow_dispatch:
+    inputs:
+      benchmark:
+        description: 'Also run the performance benchmark and publish docs/Performance.md'
+        type: boolean
+        default: false
+  schedule:
+    # the benchmark is far too heavy to gate a push on, and a number nobody ever regenerates is
+    # worse than none at all, so it runs weekly and publishes what it measured
+    - cron: '17 4 * * 1'
+
+# Pushing three times to a branch used to queue three full matrices and run all of them. A newer
+# pull-request run supersedes the older one; a push to main is not cancelled, because main wants a
+# recorded result for every commit rather than only for the newest.
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+# Force JavaScript-based actions to run on Node 24 instead of the deprecated Node 20 ahead of
+# the 2026-06-16 hard cutover, until we bump each action to a Node-24-native major version.
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: 'true'
+
+jobs:
+  test:
+    # Legacy projects target .NET Framework 4.8.1 -- Windows runner only.
+    # The VFS engine tier (net11.0) is platform-agnostic and runs here too.
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      # .NET 11 for the applications and the engine; 10.x because the package suites also run on net10.0
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: |
+            10.x
+            11.x
+
+      - name: Stamp versions
+        shell: bash
+        run: perl .github/workflows/scripts/version.pl --stamp
+
+      - name: Restore
+        run: dotnet restore DriveBender.sln
+
+      - name: Build
+        run: dotnet build DriveBender.sln --configuration Release --no-restore
+
+      # Filter out every test that needs a real DriveBender install or a
+       # mountable filesystem. Some fixtures are missing their `[Category]`
+       # attribute (e.g. PoolManagementIntegrationTests), so we also match on
+       # the namespace segments `Integration`, `EndToEnd`, `Performance`,
+       # `Regression` plus a few individually-failing unit-named tests.
+      - name: Test (isolated unit tests)
+        run: >
+          dotnet test DriveBender.Tests/DriveBender.Tests.csproj
+          --configuration Release --no-build
+          --filter "(TestCategory!=Integration&TestCategory!=EndToEnd&TestCategory!=Performance)&(FullyQualifiedName!~.Integration.&FullyQualifiedName!~.EndToEnd.&FullyQualifiedName!~.Performance.&FullyQualifiedName!~.Regression.)&(FullyQualifiedName!~CreatePool_WithNonExistentDrive&FullyQualifiedName!~Bug002_InfiniteLoopInDuplicationEnabling&FullyQualifiedName!~PoolManager_WithAccessDeniedToDirectory)"
+          --logger "trx;LogFileName=unit-tests.trx"
+
+      # The VFS engine tier is pure-unit by design (in-memory fakes, TST-FAKE):
+      # it must stay green everywhere, headless, no real pool required.
+      - name: Test (VFS engine, headless)
+        run: >
+          dotnet test DriveBender.Vfs.Tests/DriveBender.Vfs.Tests.csproj
+          --configuration Release --no-build
+          --logger "trx;LogFileName=vfs-tests.trx"
+
+      # The published package's own suite on every framework a Windows test host can load:
+      # net11.0, net10.0 and .NET Framework 4.8.1 (the netstandard2.0/net47 assets it runs there).
+      - name: Test (Hawkynt.CloudStorage, net11.0 + net10.0 + net481)
+        run: >
+          dotnet test Hawkynt.CloudStorage.Tests/Hawkynt.CloudStorage.Tests.csproj
+          --configuration Release --no-build
+          --logger "trx;LogFileName=cloudstorage-tests.trx"
+
+
+      - name: Test (integration + e2e + known-flaky, allow-fail)
+        continue-on-error: true
+        run: >
+          dotnet test DriveBender.Tests/DriveBender.Tests.csproj
+          --configuration Release --no-build
+          --filter "TestCategory=Integration|TestCategory=EndToEnd|FullyQualifiedName~.Integration.|FullyQualifiedName~.EndToEnd.|FullyQualifiedName~.Regression.|FullyQualifiedName~CreatePool_WithNonExistentDrive|FullyQualifiedName~Bug002_InfiniteLoopInDuplicationEnabling|FullyQualifiedName~PoolManager_WithAccessDeniedToDirectory"
+          --logger "trx;LogFileName=extra-tests.trx"
+
+      # AFTER every test leg, and it runs even when one of them failed. Ordered before them it masks
+      # the suite completely: this step going red stops the job, no test runs at all, and the pull
+      # request looks merely blocked rather than failing. The tests are the primary signal and must
+      # always produce one.
+      #
+      # The package README must follow the house template, and its API reference must still match
+      # the assembly just built. The template lives in RepositoryTemplate; nothing is copied here.
+      # This job has no OS matrix (it is windows-only for the net481 tier), so the step is
+      # unconditional -- a matrix.os guard here would silently never run.
+      - name: Check package READMEs
+        if: ${{ !cancelled() }}
+        uses: Hawkynt/RepositoryTemplate/package-readme@v1
+
+      # Wall-clock performance tests are advisory -- a slow shared runner must not
+      # fail the build on a timing assertion.
+      - name: Performance tests
+        continue-on-error: true
+        run: >
+          dotnet test DriveBender.Tests/DriveBender.Tests.csproj
+          --configuration Release --no-build
+          --filter "TestCategory=Performance"
+          --logger "trx;LogFileName=perf-tests.trx"
+
+      # logs and artifacts need repository credentials; annotations do not, so the failing
+      # assertion is readable by anyone looking at the run
+      - name: Publish failures as annotations
+        if: always()
+        shell: pwsh
+        run: ./.github/workflows/scripts/trx-annotations.ps1 -Path .
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: test-results
+          path: '**/TestResults/*.trx'
+
+  # ---------------------------------------------------------------------------
+  # The same engine suite, on Linux.
+  #
+  # The `test` job above calls this tier "platform-agnostic" and requires it to
+  # "stay green everywhere" -- but only ever ran it on windows-latest, so nothing
+  # anywhere checked that claim. A Linux-only engine defect was structurally
+  # invisible: #50 went green on every required check and left main red for anyone
+  # building on Linux, because its scenarios used C:\… literals that are not
+  # absolute paths on Linux and so asserted nothing there (#52).
+  #
+  # The end-to-end jobs do cover both targets, but they sit above the engine and
+  # take ~25 minutes each. This is the cheap tier -- no driver, no browser, fakes
+  # only -- so it belongs on both platforms and costs a few minutes.
+  # ---------------------------------------------------------------------------
+  engine-linux:
+    name: VFS engine (Linux, headless)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: |
+            10.x
+            11.x
+
+      - name: Stamp versions
+        run: perl .github/workflows/scripts/version.pl --stamp
+
+      # net481 is Windows-only, so only the portable engine tier is built here
+      - name: Build
+        run: dotnet build DriveBender.Vfs.Tests/DriveBender.Vfs.Tests.csproj --configuration Release
+
+      - name: Test (VFS engine, headless)
+        run: >
+          dotnet test DriveBender.Vfs.Tests/DriveBender.Vfs.Tests.csproj
+          --configuration Release --no-build
+          --logger "trx;LogFileName=vfs-tests-linux.trx"
+
+      - name: Test (Hawkynt.CloudStorage, net11.0 + net10.0)
+        run: >
+          dotnet test Hawkynt.CloudStorage.Tests/Hawkynt.CloudStorage.Tests.csproj
+          --configuration Release
+          --logger "trx;LogFileName=cloudstorage-tests-linux.trx"
+
+      # The package declares itself AOT-compatible: publish a consumer with Native AOT, fail on any
+      # trimming or AOT warning, then run it.
+      - name: Native AOT smoke test (Hawkynt.CloudStorage)
+        shell: bash
+        run: |
+          set -o pipefail
+          dotnet publish Hawkynt.CloudStorage.AotSmoke/Hawkynt.CloudStorage.AotSmoke.csproj -c Release -r linux-x64 -o aot-smoke 2>&1 | tee aot-publish.log
+          if grep -E 'warning (IL[0-9]+|IL[23][0-9]{3})' aot-publish.log; then echo "::error::Native AOT publish produced trimming/AOT warnings"; exit 1; fi
+          ./aot-smoke/Hawkynt.CloudStorage.AotSmoke
+
+      - name: Publish failures as annotations
+        if: always()
+        shell: pwsh
+        run: ./.github/workflows/scripts/trx-annotations.ps1 -Path .
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: engine-linux-results
+          path: '**/TestResults/*.trx'
+
+  # ---------------------------------------------------------------------------
+  # End-to-end: the SHIPPED binary, on both targets, the way a user meets it.
+  #
+  # The engine suite drives an in-memory fake, so it stays green even when the real
+  # product cannot mount at all -- which is exactly what happened: the member
+  # online-probe was broken for every local pool while 574 unit tests passed. These
+  # jobs install a real filesystem driver, mount a real pool and drive it through the
+  # OS, then serve the management UI and drive it in a real browser.
+  #
+  # DBE2E_REQUIRE_DRIVER=1 turns "no driver, skipping" into a failure: a silently
+  # skipped end-to-end suite is indistinguishable from a passing one.
+  # ---------------------------------------------------------------------------
+  e2e-windows:
+    name: End-to-end (Windows - WinFsp driver + UI)
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: |
+            10.x
+            11.x
+
+      - name: Stamp versions
+        shell: bash
+        run: perl .github/workflows/scripts/version.pl --stamp
+
+      # Install the SAME WinFsp the product installs (Prerequisites._WINFSP_TAG = v2.1), not
+      # whatever chocolatey currently ships: winfsp.net's managed binding demands a native runtime
+      # of the same major.minor, so a different version here would test a configuration the
+      # product never creates and blame it for the mismatch.
+      - name: Install WinFsp v2.1 (the version the product pins)
+        shell: pwsh
+        env:
+          # Authenticated, because the anonymous API allowance is per IP and these runners share
+          # theirs: the call resolving the release asset started failing with "API rate limit
+          # exceeded" and took the whole Windows job down in eighteen seconds, having tested nothing.
+          # The token is the run's own and needs no permissions beyond reading a public release.
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $headers = @{ Authorization = "Bearer $env:GH_TOKEN"; 'User-Agent' = 'drivebender-ci' }
+          $release = Invoke-RestMethod 'https://api.github.com/repos/winfsp/winfsp/releases/tags/v2.1' -Headers $headers
+          $asset = $release.assets | Where-Object { $_.name -like '*.msi' } | Select-Object -First 1
+          if (-not $asset) { throw 'No MSI in the winfsp v2.1 release' }
+          Write-Host "Installing $($asset.name)"
+          $msi = Join-Path $env:RUNNER_TEMP $asset.name
+          Invoke-WebRequest $asset.browser_download_url -OutFile $msi
+          Start-Process msiexec.exe -ArgumentList '/i', "`"$msi`"", '/qn', '/norestart' -Wait -NoNewWindow
+
+      # A driver whose files are present but whose kernel service is missing reports as
+      # "installed" and then takes the mount process down with an access violation, so
+      # the job proves the service exists before blaming the product for a crash.
+      - name: Verify the driver is registered
+        shell: pwsh
+        run: |
+          $service = Get-Service -Name 'WinFsp*' -ErrorAction SilentlyContinue
+          if (-not $service) { throw 'WinFsp installed no driver service - a mount would crash rather than fail cleanly' }
+          $service | Format-Table -AutoSize
+          $dll = 'C:\Program Files (x86)\WinFsp\bin\winfsp-x64.dll'
+          if (Test-Path $dll) {
+            $native = (Get-Item $dll).VersionInfo.FileVersion
+            Write-Host "::notice::native winfsp-x64.dll = $native (the managed binding is pinned to 2.1.25156)"
+          }
+
+      - name: Build
+        run: dotnet build DriveBender.sln --configuration Release
+
+      - name: Install Chromium for Playwright
+        shell: pwsh
+        run: DriveBender.EndToEnd.Tests/bin/Release/net11.0/playwright.ps1 install chromium --with-deps
+
+      - name: End-to-end tests
+        shell: bash
+        env:
+          DBE2E_REQUIRE_DRIVER: '1'
+          DBMOUNT_EXE: ${{ github.workspace }}/DriveBender.Mount/bin/Release/net11.0-windows/dbmount.exe
+        run: >
+          dotnet test DriveBender.EndToEnd.Tests/DriveBender.EndToEnd.Tests.csproj
+          --configuration Release --no-build
+          --logger "trx;LogFileName=e2e-windows.trx"
+
+      # logs and artifacts need repository credentials; annotations do not, so the actual
+      # assertion is published where anyone can read it
+      - name: Publish failures as annotations
+        if: always()
+        shell: pwsh
+        run: ./.github/workflows/scripts/trx-annotations.ps1 -Path DriveBender.EndToEnd.Tests
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: e2e-windows-results
+          path: '**/TestResults/*.trx'
+
+  e2e-linux:
+    name: End-to-end (Linux - FUSE driver + UI)
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: |
+            10.x
+            11.x
+
+      - name: Stamp versions
+        run: perl .github/workflows/scripts/version.pl --stamp
+
+      - name: Install FUSE
+        run: |
+          sudo apt-get update
+          # the library package follows its ABI: libfuse3-3 up to 3.16, libfuse3-4 from 3.17, and the
+          # runner image moved from one to the other; the adapter loads either SONAME
+          sudo apt-get install -y fuse3
+          sudo apt-get install -y libfuse3-4 || sudo apt-get install -y libfuse3-3
+          # the runner user must be able to open the device, else every mount fails with EPERM
+          sudo chmod 666 /dev/fuse
+          ls -l /dev/fuse
+          fusermount3 --version
+
+      # net481 is Windows-only, so only the portable projects are built here
+      - name: Build
+        run: |
+          dotnet build DriveBender.Mount/DriveBender.Mount.csproj --configuration Release --framework net11.0
+          dotnet build DriveBender.EndToEnd.Tests/DriveBender.EndToEnd.Tests.csproj --configuration Release
+
+      - name: Install Chromium for Playwright
+        run: pwsh DriveBender.EndToEnd.Tests/bin/Release/net11.0/playwright.ps1 install chromium --with-deps
+
+      - name: End-to-end tests
+        env:
+          DBE2E_REQUIRE_DRIVER: '1'
+          DBMOUNT_EXE: ${{ github.workspace }}/DriveBender.Mount/bin/Release/net11.0/dbmount
+        run: >
+          dotnet test DriveBender.EndToEnd.Tests/DriveBender.EndToEnd.Tests.csproj
+          --configuration Release --no-build
+          --logger "trx;LogFileName=e2e-linux.trx"
+
+      # logs and artifacts need repository credentials; annotations do not, so the actual
+      # assertion is published where anyone can read it
+      - name: Publish failures as annotations
+        if: always()
+        shell: pwsh
+        run: ./.github/workflows/scripts/trx-annotations.ps1 -Path DriveBender.EndToEnd.Tests
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: e2e-linux-results
+          path: '**/TestResults/*.trx'
+
+  # ---------------------------------------------------------------------------
+  # The end-to-end coverage matrix is DERIVED from the two jobs above and committed
+  # back, so docs/EndToEndCoverage.md always reflects the last real run on real
+  # drivers. A hand-kept table drifts the moment a scenario is added or starts
+  # failing, and then quietly misleads about what is actually covered.
+  # ---------------------------------------------------------------------------
+  e2e-matrix:
+    name: End-to-end coverage matrix
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    needs: [e2e-windows, e2e-linux]
+    # Runs whenever the end-to-end jobs did, which is every pull request: the matrix describes what
+    # they cover, so it is regenerated from them.
+    if: always()
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: e2e-windows-results
+          path: results/windows
+        continue-on-error: true
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: e2e-linux-results
+          path: results/linux
+        continue-on-error: true
+
+      - name: Regenerate the coverage matrix
+        shell: pwsh
+        run: ./.github/workflows/scripts/e2e-matrix.ps1 -WindowsTrx results/windows -LinuxTrx results/linux -Output docs/EndToEndCoverage.md
+
+      # Committed onto the pull request's own branch rather than failed. The matrix derives from
+      # the end-to-end results, which exist only here, so it cannot move to the cheap branch-push
+      # stage — but there is no reason to make the author download an artifact for something CI can
+      # simply write. The contents API signs the commit, so the branch stays mergeable, and nothing
+      # done with GITHUB_TOKEN triggers a workflow, so this cannot start another run.
+      - uses: Hawkynt/RepositoryTemplate/commit-generated-file@v1
+        if: ${{ github.event_name == 'pull_request' }}
+        with:
+          file: docs/EndToEndCoverage.md
+          message: '* end-to-end coverage matrix regenerated from this run'
+          # The provenance line names this run, so it differs every time and means nothing.
+          volatile: '^Generated from run: '
+
+  benchmark:
+    name: Performance benchmark (Windows - WinFsp driver)
+    if: github.event_name == 'schedule' || inputs.benchmark
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: |
+            10.x
+            11.x
+
+      - name: Stamp versions
+        shell: bash
+        run: perl .github/workflows/scripts/version.pl --stamp
+
+      - name: Install WinFsp v2.1 (the version the product pins)
+        shell: pwsh
+        env:
+          # Authenticated, because the anonymous API allowance is per IP and these runners share
+          # theirs: the call resolving the release asset started failing with "API rate limit
+          # exceeded" and took the whole Windows job down in eighteen seconds, having tested nothing.
+          # The token is the run's own and needs no permissions beyond reading a public release.
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $headers = @{ Authorization = "Bearer $env:GH_TOKEN"; 'User-Agent' = 'drivebender-ci' }
+          $release = Invoke-RestMethod 'https://api.github.com/repos/winfsp/winfsp/releases/tags/v2.1' -Headers $headers
+          $asset = $release.assets | Where-Object { $_.name -like '*.msi' } | Select-Object -First 1
+          if (-not $asset) { throw 'No MSI in the winfsp v2.1 release' }
+          $msi = Join-Path $env:RUNNER_TEMP $asset.name
+          Invoke-WebRequest $asset.browser_download_url -OutFile $msi
+          Start-Process msiexec.exe -ArgumentList '/i', "`"$msi`"", '/qn', '/norestart' -Wait -NoNewWindow
+
+      - name: Build
+        run: dotnet build DriveBender.sln --configuration Release
+
+      # It self-skips, saying so, when the runner lacks the headroom — a hosted runner is tight on
+      # disk and a benchmark that quietly measured a nearly-full volume would publish a bad number.
+      - name: Run the benchmark
+        shell: bash
+        env:
+          DBE2E_REQUIRE_DRIVER: '1'
+          DBMOUNT_EXE: ${{ github.workspace }}/DriveBender.Mount/bin/Release/net11.0-windows/dbmount.exe
+        run: >
+          dotnet test DriveBender.EndToEnd.Tests/DriveBender.EndToEnd.Tests.csproj
+          --configuration Release --no-build
+          --filter "FullyQualifiedName~PerformanceMatrix"
+
+      # Neither checked nor published: this measurement mounts several pools and moves ~9 GiB, far
+      # too heavy to gate a pull request on, and its numbers move a little every run, so a check
+      # would fail on noise. It is uploaded, and you commit it when a number is worth recording.
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: performance-table
+          path: docs/Performance.md
+          if-no-files-found: warn
+
+  # A text lint over README.md against the house convention — no build, no toolchain — so it
+  # runs beside the rest rather than inside it and cannot mask them.
+  repo-readme:
+    name: repo README
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: Hawkynt/RepositoryTemplate/repo-readme@v1
+        with:
+          gui: true

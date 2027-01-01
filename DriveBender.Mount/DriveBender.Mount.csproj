@@ -1,0 +1,34 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFrameworks>net11.0-windows;net11.0</TargetFrameworks>
+    <AssemblyName>dbmount</AssemblyName>
+    <Version>1.0.0</Version>
+    <AssemblyTitle>DriveBender.Mount</AssemblyTitle>
+    <Company>»SynthelicZ«</Company>
+    <Product>DriveBender Mount CLI</Product>
+    <Description>CLI and daemon entry point for mounting Drive Bender pools</Description>
+    <Copyright>Copyright © Hawkynt 2017-2026</Copyright>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\DriveBender.Vfs\DriveBender.Vfs.csproj" />
+    <ProjectReference Include="..\DriveBender.Backends\DriveBender.Backends.csproj" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(TargetFramework)' == 'net11.0-windows'">
+    <ProjectReference Include="..\DriveBender.Mount.Windows\DriveBender.Mount.Windows.csproj" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(TargetFramework)' == 'net11.0'">
+    <ProjectReference Include="..\DriveBender.Mount.Linux\DriveBender.Mount.Linux.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="CommandLineParser" Version="2.9.1" />
+  </ItemGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="WebAssets\index.html" LogicalName="DriveBender.Mount.WebAssets.index.html" />
+    <EmbeddedResource Include="WebAssets\app.js" LogicalName="DriveBender.Mount.WebAssets.app.js" />
+    <EmbeddedResource Include="WebAssets\styles.css" LogicalName="DriveBender.Mount.WebAssets.styles.css" />
+  </ItemGroup>
+</Project>
