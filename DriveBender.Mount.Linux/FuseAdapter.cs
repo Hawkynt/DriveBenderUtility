@@ -414,6 +414,12 @@ public sealed class FuseAdapter(IPoolFileSystem pool) : IFuseOperations {
 /// <summary>Hosts a pool behind libfuse at a directory mountpoint (FR-MOUNT-FSTAB, §6.12).</summary>
 public static class LinuxFuseMountHost {
 
+  /// <summary>Shows the files of the pool as those of a user, where root mounts it for them.</summary>
+  public static void ShowAs(uint uid, uint gid) {
+    FuseAdapter.NativeUid = uid;
+    FuseAdapter.NativeGid = gid;
+  }
+
   static LinuxFuseMountHost() {
     // Resolve libfuse3 across releases: distros ship only the versioned SONAME, and it changed with
     // the library ABI — libfuse3.so.3 up to 3.16, libfuse3.so.4 from 3.17 (e.g. current Arch). The
@@ -533,7 +539,10 @@ public static class LinuxFuseMountHost {
       Unmount(target);
     };
 
-    var options = "fsname=drivebender,subtype=drivebender,default_permissions" + (readOnly ? ",ro" : "");
+    var options = "fsname=drivebender,subtype=drivebender,default_permissions" + (readOnly ? ",ro" : "")
+      // FUSE shows a mount to nobody but who made it. A pool root mounts at boot is for the users of the machine, and the
+      // kernel holds them to owner and mode (default_permissions); for others fusermount3 wants user_allow_other.
+      + (Environment.IsPrivilegedProcess ? ",allow_other" : "");
     var adapter = new FuseAdapter(fs);
     DriveBender.Logger($"Mounting pool at '{target}' via FUSE (unmount with: umount {target} or dbmount unmount {target})");
     var args = new List<string> { "dbmount", target, "-f", "-o", options };

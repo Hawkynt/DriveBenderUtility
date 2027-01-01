@@ -444,6 +444,15 @@ internal static class MountCommand {
     if (!OperatingSystem.IsLinux())
       return _Fail(registry, pool.PoolId, "Mounting is supported on Windows (WinFsp build) and Linux (FUSE); this platform has no adapter.", 3);
 
+    if (options.Owner != null) {
+      if (SystemdFiles.Owner(options.Owner) is not var (uid, gid))
+        return _Fail(registry, pool.PoolId, $"'{options.Owner}' is no owner; give the numbers of a user and a group, as in 1000:1000.", 1);
+      if (!Environment.IsPrivilegedProcess)
+        return _Fail(registry, pool.PoolId, "Only root can mount a pool for another user; leave --owner out.", 1);
+
+      Linux.LinuxFuseMountHost.ShowAs(uid, gid);
+    }
+
     if (!Linux.LinuxFuseMountHost.IsFuseAvailable())
       return _Fail(registry, pool.PoolId, "FUSE is not available (/dev/fuse missing) — install fuse3 and retry.", 3);
 

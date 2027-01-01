@@ -89,6 +89,8 @@ jobs:
         with: { name: "${{ needs.build.outputs.console-artifact }}", path: dist }
       - uses: actions/download-artifact@v4
         with: { name: "${{ needs.build.outputs.ui-artifact }}",      path: dist }
+      - uses: actions/download-artifact@v4
+        with: { pattern: "${{ needs.build.outputs.linux-artifacts }}", path: dist, merge-multiple: true }
 
       # Notes = a short curated header + the commit-prefix changelog (+ - * # !),
       # NOT GitHub's PR-based "What's Changed".
@@ -106,5 +108,7 @@ jobs:
         with:
           tag_name: v${{ needs.version.outputs.version }}
           name: v${{ needs.version.outputs.version }}
-          files: dist/*.zip
+          files: |
+            dist/*.zip
+            dist/*.tar.gz
           body_path: RELEASE_NOTES.md

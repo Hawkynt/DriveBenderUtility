@@ -138,6 +138,18 @@ goes away.
 - **To mount on Linux:** `fuse3` (`/dev/fuse`) — e.g. `sudo apt install fuse3`.
 - **Remote/cloud members** need nothing extra; the SDKs are bundled.
 
+### 📥 Packages
+
+Every [release and nightly](https://github.com/Hawkynt/DriveBenderUtility/releases) has packages for
+Windows (`…-win-….zip`, need .NET 11, the console .NET Framework 4.8.1) and for Linux on x64 and ARM64
+(`…-linux-x64-….tar.gz`, `…-linux-arm64-….tar.gz`, need no .NET). On Linux:
+
+```bash
+sudo mkdir -p /opt && sudo tar -xzf DriveBender-App-linux-x64-*.tar.gz -C /opt
+/opt/drivebender/DriveBender.App         # the window, needs WebKitGTK 4.1
+/opt/drivebender/dbmount serve --open    # or the same in your browser
+```
+
 ### 🔨 Build
 
 ```bash
@@ -208,12 +220,14 @@ dbmount install-service --manifest MyPool --target X:\
 # Windows Explorer: register a right-click "mount" for *.dbpool.json manifests
 dbmount register-shell
 
-# Linux: install the systemd unit + mount.drivebender fstab helper (run with sudo)
-dbmount install-systemd --manifest MyPool
-systemctl enable --now drivebender-pool@MyPool.service
-#   …or add to /etc/fstab:
-#   /etc/drivebenderutility/pools/MyPool.json  /mnt/mypool  fuse.drivebender  defaults,_netdev  0 0
+# Linux: install the systemd unit + mount.drivebender fstab helper; it prints the line that enables the pool
+sudo dbmount install-systemd --manifest MyPool      # a pool created with sudo; for your own give the path of its manifest
+#   …or add to /etc/fstab, with the user who shall own the files:
+#   /etc/drivebenderutility/pools/<pool id>.json  /mnt/mypool  fuse.drivebender  uid=1000,gid=1000,_netdev  0 0
 ```
+
+On Linux the service mounts as root. The files belong to whoever called `sudo` (or to `--owner <uid>:<gid>`), and
+all users of the machine see the pool, as far as owner and mode allow.
 
 ### 3. Remote & cloud members
 

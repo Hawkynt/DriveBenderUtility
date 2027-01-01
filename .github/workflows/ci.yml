@@ -297,6 +297,31 @@ jobs:
           name: e2e-windows-results
           path: '**/TestResults/*.trx'
 
+  # the packages a nightly would publish, so that a change that breaks them never lands
+  package-linux:
+    name: Linux package (boot service + user access)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: |
+            10.x
+            11.x
+
+      - name: Build the packages
+        run: .github/workflows/scripts/package-linux.sh ci linux-x64 dist
+
+      - name: Mount a pool with them
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y fuse3
+          .github/workflows/scripts/test-linux-package.sh dist
+
   e2e-linux:
     name: End-to-end (Linux - FUSE driver + UI)
     runs-on: ubuntu-latest

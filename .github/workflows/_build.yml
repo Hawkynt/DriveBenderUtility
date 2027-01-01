@@ -1,8 +1,11 @@
 name: Build artifacts
 
-# Produces two zips (the Console is net481, which publishes only on a Windows runner):
+# Produces two zips for Windows (the Console is net481, which publishes only on a Windows runner):
 #   * DriveBender-Console-win-<version>.zip
 #   * DriveBender-App-win-<version>.zip
+# and two packages each for linux-x64 and linux-arm64 (scripts/package-linux.sh):
+#   * DriveBender-Console-<rid>-<version>.tar.gz
+#   * DriveBender-App-<rid>-<version>.tar.gz
 #
 # .NET Framework builds don't support --self-contained / --runtime like modern
 # .NET; we publish the framework-dependent output which needs .NET Framework 4.8.1
@@ -19,6 +22,9 @@ on:
         value: ${{ jobs.build.outputs.console-artifact }}
       ui-artifact:
         value: ${{ jobs.build.outputs.ui-artifact }}
+      linux-artifacts:
+        description: Pattern of the artifacts that hold the Linux packages
+        value: DriveBender-linux-*-${{ inputs.version }}
 
 # Force JavaScript-based actions to run on Node 24 instead of the deprecated Node 20 ahead of
 # the 2026-06-16 hard cutover, until we bump each action to a Node-24-native major version.
@@ -84,3 +90,41 @@ jobs:
         with:
           name: DriveBender-App-win-${{ inputs.version }}
           path: DriveBender-App-win-${{ inputs.version }}.zip
+
+  # built and used on a machine of its own kind, so that no package ships that was never started
+  linux:
+    strategy:
+      matrix:
+        include:
+          - { rid: linux-x64,   runner: ubuntu-latest }
+          - { rid: linux-arm64, runner: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.ref }}
+          fetch-depth: 0
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: |
+            10.x
+            11.x
+
+      - name: Stamp versions
+        run: perl .github/workflows/scripts/version.pl --stamp
+
+      - name: Build the packages
+        run: .github/workflows/scripts/package-linux.sh "${{ inputs.version }}" "${{ matrix.rid }}" dist
+
+      - name: Mount a pool with them
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y fuse3
+          .github/workflows/scripts/test-linux-package.sh dist
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DriveBender-${{ matrix.rid }}-${{ inputs.version }}
+          path: dist/*.tar.gz

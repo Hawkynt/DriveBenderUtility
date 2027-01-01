@@ -75,7 +75,7 @@ internal static class Program {
         CredentialLoginOptions o => _CredentialLogin(credentialStore, o),
         InstallServiceOptions o => ServiceInstaller.InstallWindowsService(o.Manifest, o.Target),
         UninstallServiceOptions o => ServiceInstaller.UninstallWindowsService(o.Manifest),
-        InstallSystemdOptions o => ServiceInstaller.InstallSystemd(o.Manifest, host),
+        InstallSystemdOptions o => ServiceInstaller.InstallSystemd(o.Manifest, o.Owner, host, store, provider),
         RegisterShellOptions => ServiceInstaller.RegisterShellAssociation(),
         ServeOptions o => _Serve(host, lifecycle, remoteResolver, credentialStore, mountRegistry, o),
         MountOptions o => MountCommand.Run(host, store, provider, remoteResolver, mountRegistry, o),

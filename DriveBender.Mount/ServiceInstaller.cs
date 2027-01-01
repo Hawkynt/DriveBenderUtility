@@ -64,32 +64,54 @@ internal static class ServiceInstaller {
 
   #region Linux systemd + fstab helper
 
-  public static int InstallSystemd(string manifest, IHostEnvironment host) {
+  public static int InstallSystemd(string manifest, string? owner, IHostEnvironment host, ManifestStore store, IPoolProvider provider) {
     if (!OperatingSystem.IsLinux()) {
       Console.Error.WriteLine("install-systemd is a Linux command; use install-service on Windows.");
       return 1;
     }
 
-    var instance = Path.GetFileNameWithoutExtension(manifest);
+    if (!Environment.IsPrivilegedProcess) {
+      Console.Error.WriteLine("install-systemd needs root — re-run with sudo.");
+      return 1;
+    }
+
+    // whoever calls sudo is who wants to use the pool; called by root itself it stays root's
+    var user = SystemdFiles.Owner(owner ?? $"{Environment.GetEnvironmentVariable("SUDO_UID")}:{Environment.GetEnvironmentVariable("SUDO_GID")}");
+    if (owner != null && user == null) {
+      Console.Error.WriteLine($"'{owner}' is no owner; give the numbers of a user and a group, as in 1000:1000.");
+      return 1;
+    }
+
+    // the service runs as root and reads the registry of the machine, not the one of whoever calls sudo
+    if (SystemdFiles.Instance(manifest, host, store, provider) is not { } instance) {
+      Console.Error.WriteLine($"No pool or manifest '{manifest}' found in '{store.RegistryDirectory}'. A pool created without sudo is registered for your user only: give the path of its manifest, ~/.config/drivebenderutility/pools/<pool id>.json.");
+      return 2;
+    }
+
+    var executable = Path.Combine(AppContext.BaseDirectory, "dbmount");
     var unitPath = "/etc/systemd/system/drivebender-pool@.service";
     var helperSource = Path.Combine(AppContext.BaseDirectory, "scripts", "mount.drivebender");
     var unitSource = Path.Combine(AppContext.BaseDirectory, "scripts", "drivebender-pool@.service");
 
     try {
-      if (File.Exists(unitSource))
-        File.Copy(unitSource, unitPath, overwrite: true);
-      else
-        File.WriteAllText(unitPath, _DefaultUnit());
+      File.WriteAllText(unitPath, SystemdFiles.Unit(File.Exists(unitSource) ? File.ReadAllText(unitSource) : _DefaultUnit(), executable));
+
+      if (user is { } known) {
+        var settings = $"/etc/systemd/system/drivebender-pool@{instance}.service.d";
+        Directory.CreateDirectory(settings);
+        File.WriteAllText(Path.Combine(settings, "owner.conf"), SystemdFiles.OwnerSetting(known));
+      }
 
       if (File.Exists(helperSource)) {
-        File.Copy(helperSource, "/sbin/mount.drivebender", overwrite: true);
+        File.WriteAllText("/sbin/mount.drivebender", SystemdFiles.Helper(File.ReadAllText(helperSource), executable));
         File.SetUnixFileMode("/sbin/mount.drivebender", (UnixFileMode)0b111_101_101 /* 0755 */);
         _TrySymlink("/sbin/mount.drivebender", "/sbin/mount.fuse.drivebender");
       }
 
       Console.WriteLine($"Installed systemd unit '{unitPath}' and /sbin/mount.drivebender.");
+      Console.WriteLine("Run: systemctl daemon-reload");
       Console.WriteLine($"Enable this pool at boot with: systemctl enable --now drivebender-pool@{instance}.service");
-      Console.WriteLine($"Or add to /etc/fstab: {manifest}  <mountpoint>  fuse.drivebender  defaults,_netdev  0 0");
+      Console.WriteLine($"Or add to /etc/fstab: {Path.Combine(store.RegistryDirectory, instance + ".json")}  <mountpoint>  fuse.drivebender  defaults,_netdev  0 0");
       return 0;
     } catch (UnauthorizedAccessException) {
       Console.Error.WriteLine("install-systemd needs root — re-run with sudo.");
@@ -119,7 +141,7 @@ internal static class ServiceInstaller {
 
     [Service]
     Type=simple
-    ExecStart=/opt/drivebenderutility/dbmount mount --manifest /etc/drivebenderutility/pools/%i.json
+    ExecStart=/opt/drivebenderutility/dbmount mount --manifest /etc/drivebenderutility/pools/%i.json $DBMOUNT_OPTIONS
     Restart=on-failure
     RestartSec=10
 

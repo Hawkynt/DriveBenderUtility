@@ -66,6 +66,8 @@ jobs:
         with: { name: "${{ needs.build.outputs.console-artifact }}", path: dist }
       - uses: actions/download-artifact@v4
         with: { name: "${{ needs.build.outputs.ui-artifact }}",      path: dist }
+      - uses: actions/download-artifact@v4
+        with: { pattern: "${{ needs.build.outputs.linux-artifacts }}", path: dist, merge-multiple: true }
 
       - name: Generate release notes (commit-prefix changelog)
         run: node .github/workflows/scripts/update-changelog.mjs --nightly --notes CHANGES.md
@@ -87,7 +89,7 @@ jobs:
               --title "Nightly ${{ needs.meta.outputs.date }} (${{ needs.meta.outputs.version }})" \
               --prerelease \
               --notes-file CHANGES.md \
-              dist/*.zip
+              dist/*.zip dist/*.tar.gz
 
   prune:
     needs: publish

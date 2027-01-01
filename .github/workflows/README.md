@@ -50,6 +50,13 @@ end to end on their own runners.
 |---------------------------------------------|-------------------|-------------------------------|
 | `DriveBender-Console-win-<version>.zip`     | release + nightly | .NET Framework 4.8.1          |
 | `DriveBender-App-win-<version>.zip`         | release + nightly | .NET 11 desktop runtime       |
+| `DriveBender-Console-<rid>-<version>.tar.gz` | release + nightly | none                         |
+| `DriveBender-App-<rid>-<version>.tar.gz`    | release + nightly | none; fuse3 to mount, WebKitGTK 4.1 for the window |
+
+`<rid>` is `linux-x64` or `linux-arm64`. The Linux packages bring .NET along, as no distribution ships
+.NET 11 yet. `package-linux.sh` builds them and `test-linux-package.sh` uses them: it installs the boot
+service, mounts a pool and reads and writes it as a normal user, on every pull request and before every
+nightly and release.
 
 Versions come from files rather than git tags: `scripts/version.pl` derives them from the commit
 count, so a checkout at any commit knows its own version without needing the tags fetched.
