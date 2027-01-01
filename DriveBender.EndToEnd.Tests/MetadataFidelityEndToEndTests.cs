@@ -180,9 +180,10 @@ public class MetadataFidelityEndToEndTests {
     _VerifyTree(pool, written, "after a remount");
 
     // 2. the pool's own housekeeping: a member is lost and rebuilt, so every file is copied by the
-    //    healer rather than by the user
+    //    healer rather than by the user. Its marker stays: without it the folder is not the disk
     pool.Eject(1);
-    foreach (var candidate in Directory.EnumerateFiles(pool.StoragePaths[1], "*", SearchOption.AllDirectories))
+    foreach (var candidate in Directory.EnumerateFiles(pool.StoragePaths[1], "*", SearchOption.AllDirectories)
+      .Where(file => Path.GetFileName(file) != "member.json"))
       try {
         File.Delete(candidate);
       } catch (IOException) {

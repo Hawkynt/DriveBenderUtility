@@ -7,9 +7,9 @@ real filesystem driver and a real browser.
 `.trx` results of the Windows and Linux CI jobs. Do not edit it by hand — a hand-kept matrix
 drifts the moment a test is added or starts failing, and then quietly misleads.
 
-Generated from run: [53125391365](https://github.com/Hawkynt/DriveBenderUtility/actions/runs/53125391365).
+Generated from run: [53141535425](https://github.com/Hawkynt/DriveBenderUtility/actions/runs/53141535425).
 
-268 scenarios — 247 passing on at least one target, 1 failing.
+266 scenarios — 245 passing on at least one target, 0 failing.
 
 | Area | Scenario | What it covers | Windows | Linux |
 | --- | --- | --- | :---: | :---: |
@@ -17,8 +17,6 @@ Generated from run: [53125391365](https://github.com/Hawkynt/DriveBenderUtility/
 | Alarms | `Alarm_GivenTheMountIsKilled_ThenItIsCriticalUntilThePoolIsMountedAgain` | The process of a mounted pool is killed: a critical alarm although nobody is left to judge the pool, ended by the next mount. | pass | pass |
 | Alarms | `Changes_GivenAPasswordInAnAddress_ThenItIsInNoFileOfTheLogAndNotInTheExport` | A share is added with the password in its address: neither the log, the alarms, the export nor the answers of the dashboard's log hold it. | pass | pass |
 | Alarms | `Changes_GivenASettingIsSaved_ThenOldAndNewValueAreLoggedAndExported` | A setting is changed in the dashboard: old and new value are in the log and in the export. | pass | pass |
-| Analysis | `Analysis_GivenADiskHeldToALimit_WhenFilesAreCopied_ThenTheLimitIsNamed` | Files are copied to a pool whose second disk is held to 32 KiB/s: the analysis names that limit as the bottleneck, shows the response times, and marks the change of a setting. | pass | pass |
-| Analysis | `Analysis_GivenAPoolThatWasNeverMounted_ThenNothingIsKnown` | A pool that was never mounted has an analysis without values: nothing is shown as zero, and the bottleneck is not known. | pass | pass |
 | BackgroundRace | `Delete_WhileACopyIsStillInFlight_ThenTheFileDoesNotComeBack` | A file deleted while the pool is still copying it stays deleted, rather than reappearing when the copy lands. | pass | pass |
 | BackgroundRace | `Overwrite_WhileTheHealerIsCopyingTheOldContent_ThenBothCopiesEndOnTheNewOne` | A file overwritten while the healer is copying the OLD content to a returning member ends with both copies on the NEW content. | pass | pass |
 | BackgroundRace | `Read_GivenAReturnedMemberLostItsCopies_ThenEveryFileIsStillServedFromTheSurvivor` | A member returns having lost its copies: every file is still readable at once from the surviving copy, without waiting for the heal. | pass | pass |
@@ -125,9 +123,10 @@ Generated from run: [53125391365](https://github.com/Hawkynt/DriveBenderUtility/
 | MemberLoss | `Eject_GivenAFileStaysOpenAcrossTheReturn_ThenEveryAcknowledgedWriteIsOnEveryCopy` | Given AFile Stays Open Across The Return , then Every Acknowledged Write Is On Every Copy | pass | pass |
 | MemberLoss | `Eject_GivenAMemberIsAway_ThenWritesStillSucceedAndHealWhenItReturns` | Given AMember Is Away , then Writes Still Succeed And Heal , when It Returns | pass | pass |
 | MemberLoss | `Eject_GivenAMemberIsPulled_ThenExistingFilesStayReadableFromTheSurvivor` | Given AMember Is Pulled , then Existing Files Stay Readable From The Survivor | pass | pass |
-| MemberLoss | `Eject_GivenAMemberReturnsWhileIoIsInFlight_ThenNothingIsCorruptedOrStalled` | Given AMember Returns While Io Is In Flight , then Nothing Is Corrupted Or Stalled | **FAIL** | pass |
+| MemberLoss | `Eject_GivenAMemberReturnsWhileIoIsInFlight_ThenNothingIsCorruptedOrStalled` | Given AMember Returns While Io Is In Flight , then Nothing Is Corrupted Or Stalled | pass | pass |
 | MemberLoss | `Eject_GivenAMemberVanishesDuringAWrite_ThenTheDataThatWasAcknowledgedIsIntact` | Given AMember Vanishes During AWrite , then The Data That Was Acknowledged Is Intact | pass | pass |
 | MemberLoss | `Eject_GivenEveryMemberIsGone_ThenOperationsFailCleanlyInsteadOfHanging` | Given Every Member Is Gone , then Operations Fail Cleanly Instead Of Hanging | pass | pass |
+| MemberLoss | `Eject_GivenTheMemberReturnsWithoutItsMarker_ThenItStaysAwayUntilTheRemountHealsIt` | A disk comes back wiped, without its marker: nothing is written to the folder while the pool stays mounted, and a remount takes it in again and heals it. | pass | pass |
 | MetadataFidelity | `Heal_GivenTheFileWasOnlyReadThroughTheMount_ThenItsLostCopyIsStillRebuilt` | A file that was only READ since the mount is still healed after its other copy is lost. | pass | pass |
 | MetadataFidelity | `Permissions_GivenAFileIsMadePrivate_ThenItStaysPrivate` | Permissions set on a file in the pool are actually kept, rather than reported as set and discarded. | skipped | pass |
 | MetadataFidelity | `Permissions_WhenThePoolCopiesTheFile_ThenTheModeIsCarriedWithIt` | A file's permissions survive a remount and the pool's own duplication of it. | skipped | pass |
@@ -270,7 +269,6 @@ Generated from run: [53125391365](https://github.com/Hawkynt/DriveBenderUtility/
 | Trash | `Trash_GivenItIsOff_ThenADeleteIsPermanent` | With the trash off — the default — a delete really is permanent and leaves nothing behind. | pass | pass |
 | UiFuzz | `Fuzz_GivenRandomClicksAndInputThroughTheSettings_ThenTheConnectionIsNeverLost` | Given Random Clicks And Input Through The Settings , then The Connection Is Never Lost | pass | pass |
 | WebUi | `Alarms_GivenAnOpenOne_WhenAcknowledgedByKeyboard_ThenTheHeaderIsQuietAndTheLogCanBeFilteredAndExported` | Given An Open One , when Acknowledged By Keyboard , then The Header Is Quiet And The Log Can Be Filtered And Exported | pass | pass |
-| WebUi | `Analysis_WhenUsed_ThenPeriodComparisonKeyboardAndExportWork` | , when Used , then Period Comparison Keyboard And Export Work | pass | pass |
 | WebUi | `Api_GivenTheDashboardFrame_ThenEveryMemberCarriesAResolvedState` | Given The Dashboard Frame , then Every Member Carries AResolved State | pass | pass |
 | WebUi | `Assets_GivenEveryStateTheDaemonCanReport_ThenTheShippedStylesheetPaintsIt` | Given Every State The Daemon Can Report , then The Shipped Stylesheet Paints It | pass | pass |
 | WebUi | `Dashboard_GivenSmartCannotBeRead_ThenStorageIsMarkedUnknownRatherThanFailing` | Given Smart Cannot Be Read , then Storage Is Marked Unknown Rather Than Failing | pass | pass |

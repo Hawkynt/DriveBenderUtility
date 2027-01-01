@@ -547,11 +547,9 @@ public sealed class MountedPool : IDisposable {
   /// <summary>
   /// Plugs the storage back in, contents and all.
   ///
-  /// The engine RECREATES a missing member's root while it is away — writing pool scaffolding to
-  /// the path the disk used to be at. On a real machine that is data landing on whatever
-  /// filesystem hosted the mount point rather than on the disk. Whatever it left behind is
-  /// discarded here so the returning disk brings back its OWN contents, which is what a disk
-  /// coming back actually means.
+  /// The engine does not create a missing member's root. Should a folder be at the path anyway, as
+  /// the mount point of an unmounted disk is, it is discarded here so the returning disk brings back
+  /// its OWN contents, which is what a disk coming back actually means.
   /// </summary>
   public void Restore(int memberIndex, TimeSpan? timeout = null) {
     var member = this.MemberPaths[memberIndex];
@@ -561,9 +559,7 @@ public sealed class MountedPool : IDisposable {
     var deadline = DateTime.UtcNow + (timeout ?? TimeSpan.FromSeconds(30));
     while (true)
       try {
-        // the engine RECREATES a missing member's root while it is away, so a real directory can
-        // be sitting where the link belongs; that scaffolding is discarded, because a disk coming
-        // back brings its OWN contents
+        // whatever sits where the link belongs is not the disk: a disk coming back brings its OWN contents
         if (Directory.Exists(member))
           Directory.Delete(member, recursive: true);
 
