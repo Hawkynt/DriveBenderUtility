@@ -7,9 +7,9 @@ real filesystem driver and a real browser.
 `.trx` results of the Windows and Linux CI jobs. Do not edit it by hand — a hand-kept matrix
 drifts the moment a test is added or starts failing, and then quietly misleads.
 
-Generated from run: [53260416373](https://github.com/Hawkynt/DriveBenderUtility/actions/runs/53260416373).
+Generated from run: [53275834996](https://github.com/Hawkynt/DriveBenderUtility/actions/runs/53275834996).
 
-282 scenarios — 260 passing on at least one target, 1 failing.
+283 scenarios — 262 passing on at least one target, 0 failing.
 
 | Area | Scenario | What it covers | Windows | Linux |
 | --- | --- | --- | :---: | :---: |
@@ -98,10 +98,11 @@ Generated from run: [53260416373](https://github.com/Hawkynt/DriveBenderUtility/
 | LargeFile | `LargeFile_WhenStreamedEndToEnd_ThenMemoryStaysBoundedAndThroughputHolds` | A file past 2 GiB streams rather than being materialised: the mount's memory stays far below the file size, and throughput stays reasonable. | pass | pass |
 | LargeFile | `LargeFile_WhenWritten_ThenThroughputHoldsAndDoesNotDegradeWithSize` | Writing a file past 2 GiB sustains a sensible rate and does not slow down as the file grows. | pass | pass |
 | LargeFile | `LargeFile_WhenWrittenInThePastTwoGiBRegion_ThenOnlyThatRegionChanges` | Writing into the middle of a file past 2 GiB changes only that region. | pass | pass |
+| LinuxFileSystem | `Fallocate_GivenAFileWithHoles_ThenEveryCopyHasTheRoomInside` | Only on Linux: `fallocate` inside a file with holes takes the room for them on every copy and leaves size and content alone. | skipped | pass |
 | LinuxFileSystem | `Fallocate_GivenThereIsRoom_ThenEveryCopyHasItOnItsDisk` | Only on Linux: `fallocate` takes the room on every copy, and the file can then be written. | skipped | pass |
 | LinuxFileSystem | `Fallocate_GivenTooLittleRoom_ThenItIsRefusedAndTheFileIsUnchanged` | Only on Linux: `fallocate` of more than the disks have is refused for lack of space and leaves the file as it was. | skipped | pass |
 | LinuxFileSystem | `Git_GivenARepositoryWithLinks_WhenItIsClonedIntoThePool_ThenItIsClean` | Only on Linux: a git repository with links is cloned into the pool, and git finds nothing changed in it. | skipped | pass |
-| LinuxFileSystem | `HardLink_ThenItIsRefusedAsNotPermitted` | Only on Linux: a hard link is refused as file systems without them do (EPERM), and both files stay as they were. | skipped | **FAIL** |
+| LinuxFileSystem | `HardLink_ThenItIsRefusedAsNotPermitted` | Only on Linux: a hard link is refused as file systems without them do (EPERM), and both files stay as they were. | skipped | pass |
 | LinuxFileSystem | `SymbolicLink_GivenADuplicatedPool_ThenItReadsBackAfterARemountAndIsOnEveryCopy` | Only on Linux: `ln -s` in a duplicated folder gives a link that reads back, works, and is whole on both disks, also after a remount. | skipped | pass |
 | LinuxFileSystem | `SymbolicLink_GivenEveryKindOfTarget_ThenTheLinkIsKeptAndItsTargetLeftAlone` | Only on Linux: links to nothing, to a folder, with blanks and umlauts; replaced and removed without touching what they name. | skipped | pass |
 | LinuxFileSystem | `SymbolicLink_GivenItsStoredFileIsCopiedIn_ThenTheCopySucceedsAndIsTheLink` | Only on Linux: a stored link copied back as a file, as from a disk taken out of the pool, is the link again. | skipped | pass |
