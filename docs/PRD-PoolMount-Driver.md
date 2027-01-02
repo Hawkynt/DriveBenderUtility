@@ -777,7 +777,9 @@ a cloud store, and duplication, checksums, repair, bin and snapshots treat them 
 **Reserved room (`FR-RESERVE-ROOM`, Should).** `fallocate` without flags takes the room on every reachable copy and
 then grows the file. If one copy has too little room, or growing it would take its disk below its `reserveBytes`, the answer is
 `ENOSPC`, and the file and the room are as before. A member that cannot reserve (FAT, remote) makes it `ENOTSUP`,
-before anything has grown, and the C library then writes the room itself. `FALLOC_FL_KEEP_SIZE` is served within the
+before anything has grown, and the C library then writes the room itself. Holes inside the file count as room it has not got:
+they are held against the free space and `reserveBytes` like growth, and a refusal makes them holes again. A file with holes
+on a member that cannot name them or make them again is refused with `ENOTSUP`. `FALLOC_FL_KEEP_SIZE` is served within the
 file's size; beyond its end, and with every other flag, the answer is `ENOTSUP`. The room belongs to the copies as they
 are now: a file that moves to another disk gets there what it holds.
 
@@ -791,6 +793,8 @@ are now: a file that moves to another disk gets there what it holds.
 | `FR-HARDLINK` | a file `a` | `ln a b` | `EPERM`, and `a` is unchanged |
 | `FR-RESERVE-ROOM` | room on both disks | `fallocate -l 32M f` | both copies occupy 32 MiB |
 | `FR-RESERVE-ROOM` | room on one of two disks | `fallocate -l` | `ENOSPC`, neither copy has grown or keeps the room |
+| `FR-RESERVE-ROOM` | a file with holes, room for them on one of two disks | `fallocate` of a range inside it | `ENOSPC`, and the holes are holes again |
+| `FR-RESERVE-ROOM` | a file with holes, and less usable room than they need above `reserveBytes` | `fallocate` of a range inside it | `ENOSPC`, and nothing was taken |
 
 ### 6.3 Path → placement resolver (CMP-PLACE)
 Translates a pool-relative path to concrete physical locations and decides where

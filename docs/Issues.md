@@ -2950,7 +2950,8 @@ the write should make the missing copy itself, and what a file holds after such 
 `File.WriteAllBytes` of .NET, and everything else that calls `posix_fallocate`, asks the pool to reserve the size. The
 pool answered that it cannot, and glibc then wrote one byte into every 4 KiB, each of them an operation on every copy.
 The pool takes the room on every copy now, or refuses for lack of space (`FR-RESERVE-ROOM`, `ReserveRoomTests`,
-`Fallocate_…`). Members that cannot reserve (FAT, remote ones) still get the single bytes.
+`Fallocate_…`). Members that cannot reserve (FAT, remote ones) still get the single bytes. Holes inside a file count as
+growth: they are held against `reserveBytes`, and a refusal on one copy makes them holes again on the others.
 
 ### Resolved: no symbolic links in a pool on Linux
 

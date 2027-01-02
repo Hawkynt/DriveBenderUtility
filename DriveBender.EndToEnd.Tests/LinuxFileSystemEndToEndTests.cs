@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using DivisonM.EndToEnd.Tests.TestSupport;
 using FluentAssertions;
 using NUnit.Framework;
@@ -16,6 +17,9 @@ namespace DivisonM.EndToEnd.Tests;
 public class LinuxFileSystemEndToEndTests {
 
   private const int _LINK_FILE_BYTES = 1067;
+
+  [DllImport("libc", SetLastError = true)]
+  private static extern int link(string oldPath, string newPath);
 
   [SetUp]
   public void SetUp() {
@@ -131,10 +135,12 @@ public class LinuxFileSystemEndToEndTests {
     using var pool = MountedPool.Create(members: 1);
     File.WriteAllText(pool.PathTo("a"), "1");
 
-    var (exitCode, _, error) = _Run(pool.MountPath, "ln", "a", "b");
+    // the call itself, not `ln`: the one of Ubuntu 26.04 words EPERM and EACCES alike
+    var result = link(pool.PathTo("a"), pool.PathTo("b"));
+    var error = Marshal.GetLastPInvokeError();
 
-    exitCode.Should().NotBe(0);
-    error.Should().Contain("Operation not permitted");
+    result.Should().Be(-1);
+    error.Should().Be(1, "EPERM, not '" + Marshal.GetPInvokeErrorMessage(error) + "'");
     File.ReadAllText(pool.PathTo("a")).Should().Be("1");
     File.Exists(pool.PathTo("b")).Should().BeFalse();
   }
@@ -154,6 +160,28 @@ public class LinuxFileSystemEndToEndTests {
       (long.Parse(_Succeed(pool, "stat", "-c", "%b", copy)) * 512).Should().BeGreaterThanOrEqualTo(size, $"'{copy}' holds the room, not a hole");
 
     _Succeed(pool, "dd", "if=/dev/zero", "of=f", "bs=1M", "count=1", "conv=notrunc", "status=none");
+    new FileInfo(pool.PathTo("f")).Length.Should().Be(size);
+  }
+
+  [Test]
+  [Category("EdgeCase")]
+  [Description("Only on Linux: `fallocate` inside a file with holes takes the room for them on every copy and leaves size and content alone.")]
+  public void Fallocate_GivenAFileWithHoles_ThenEveryCopyHasTheRoomInside() {
+    const long size = 32L * 1024 * 1024;
+    using var pool = MountedPool.Create(members: 2, poolDefaults: MountedPool.DuplicatedOnOneDisk);
+    _Succeed(pool, "truncate", "-s", size.ToString(), "f");
+    string[] copies = [];
+    MountedPool.WaitUntil(() => (copies = [.. pool.MemberPaths.SelectMany(m => Directory.EnumerateFiles(Path.GetFullPath(m) + "/", "f", SearchOption.AllDirectories))]).Length == 2,
+      TimeSpan.FromSeconds(10)).Should().BeTrue(pool.MountLog);
+    Func<string, long> _Allocated = copy => long.Parse(_Succeed(pool, "stat", "-c", "%b", copy)) * 512;
+    copies.Should().OnlyContain(c => _Allocated(c) < size / 4, "the file begins as one hole");
+
+    var (exitCode, _, error) = _Run(pool.MountPath, "fallocate", "-o", (size / 4).ToString(), "-l", (size / 2).ToString(), "f");
+    if (error.Contains("not supported"))
+      Assert.Ignore("The members' file system does not say where a file has holes");
+
+    exitCode.Should().Be(0, error);
+    copies.Should().OnlyContain(c => _Allocated(c) >= size / 2);
     new FileInfo(pool.PathTo("f")).Length.Should().Be(size);
   }
 

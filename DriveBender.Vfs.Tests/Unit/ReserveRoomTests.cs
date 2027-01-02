@@ -151,6 +151,107 @@ public class ReserveRoomTests {
     this._Read(handle).Should().Equal(1, 2, 3);
   }
 
+  private const int _SPARSE = 600_000;
+  private const int _HOLE = 400_000;
+
+  /// <summary>A file on both disks with a hole from byte 100,000 on.</summary>
+  private NodeHandle _SparseFile() {
+    foreach (var volume in this._Volumes)
+      volume.Caps |= BackendCaps.Sparse;
+    var handle = this._File(published: true);
+    this._fs.Write(handle, new byte[_SPARSE - 3], 3, WriteMode.Normal);
+    this._fs.Flush(handle);
+    foreach (var volume in this._Volumes)
+      volume.TryPunchHole("f", volume.GetContent("f", false) == null, 100_000, _HOLE).Should().BeTrue();
+    return handle;
+  }
+
+  private long _Allocated(FakeVolumeIO volume) => volume.AllocatedBytes("f", volume.GetContent("f", false) == null);
+
+  [Test]
+  [Category("HappyPath")]
+  public void Reserve_GivenAHoleInsideTheFile_ThenEveryDiskFillsIt() {
+    var handle = this._SparseFile();
+
+    this._fs.ReserveRoom(handle, 50_000, 200_000);
+
+    foreach (var volume in this._Volumes)
+      this._Allocated(volume).Should().Be(_SPARSE - _HOLE + 150_000);
+    this._Read(handle).Should().Equal([1, 2, 3, .. new byte[_SPARSE - 3]]);
+  }
+
+  [Test]
+  [Category("ErrorHandling")]
+  public void Reserve_GivenAHoleAndOneDiskHasNoRoomForIt_ThenItIsRefusedAndTheHolesStay([Values(0, 1)] int full, [Values] bool filledMeanwhile) {
+    var handle = this._SparseFile();
+    void _Fill() => this._Volumes[full].Seed("other", false, new byte[_CAPACITY - _SPARSE + _HOLE / 2]);
+    if (filledMeanwhile)
+      this._Volumes[full].OnMissingRoomTold = _Fill; // after the pool has looked: only the disk itself can refuse now
+    else
+      _Fill();
+
+    this._Refusal(handle, 0, _SPARSE).Should().Be(PoolFsError.NoSpace);
+
+    foreach (var volume in this._Volumes)
+      this._Allocated(volume).Should().Be(_SPARSE - _HOLE, $"{volume.DisplayName} has its room back");
+    this._Read(handle).Should().Equal([1, 2, 3, .. new byte[_SPARSE - 3]]);
+  }
+
+  [Test]
+  [Category("ErrorHandling")]
+  public void Reserve_GivenARefusal_ThenRoomTakenEarlierInsideTheFileStays() {
+    var handle = this._SparseFile();
+    this._fs.ReserveRoom(handle, 100_000, 50_000);
+    this._v2.OnMissingRoomTold = () => this._v2.Seed("other", false, new byte[_CAPACITY - _SPARSE + _HOLE / 2]);
+
+    this._Refusal(handle, 0, _SPARSE).Should().Be(PoolFsError.NoSpace);
+
+    foreach (var volume in this._Volumes)
+      this._Allocated(volume).Should().Be(_SPARSE - _HOLE + 50_000);
+  }
+
+  [Test]
+  [Category("ErrorHandling")]
+  public void Reserve_GivenAHoleThatWouldReachIntoAMembersReserve_ThenItIsRefused() {
+    var handle = this._SparseFile();
+    this._fs.UpdateMemberReserves(new Dictionary<Guid, long> { [this._v2.MemberId] = this._v2.BytesFree - _HOLE / 2 });
+
+    this._Refusal(handle, 0, _SPARSE).Should().Be(PoolFsError.NoSpace);
+    foreach (var volume in this._Volumes)
+      this._Allocated(volume).Should().Be(_SPARSE - _HOLE);
+
+    this._fs.ReserveRoom(handle, 100_000, _HOLE / 4); // so much is left above the reserve
+  }
+
+  [Test]
+  [Category("EdgeCase")]
+  public void Reserve_GivenADiskThatCannotNameOrMakeHoles_ThenAFileWithHolesIsNotSupported([Values] bool name) {
+    var handle = this._SparseFile();
+    if (name)
+      this._v2.CanNameHoles = false;
+    else
+      this._v2.Caps &= ~BackendCaps.Sparse;
+
+    this._Refusal(handle, 0, _SPARSE).Should().Be(PoolFsError.NotSupported);
+
+    foreach (var volume in this._Volumes)
+      this._Allocated(volume).Should().Be(_SPARSE - _HOLE);
+  }
+
+  [Test]
+  [Category("EdgeCase")]
+  public void Reserve_GivenADiskThatCannotNameHoles_ThenAFileWithoutHolesStillGrows([Values] bool published) {
+    foreach (var volume in this._Volumes)
+      volume.CanNameHoles = false;
+    var handle = this._File(published);
+
+    this._fs.ReserveRoom(handle, 0, _ROOM);
+    this._fs.ReserveRoom(handle, 0, _ROOM);
+
+    this._fs.GetAttributes("f").Length.Should().Be(_ROOM);
+    this._Refusal(handle, 0, _CAPACITY + 1).Should().Be(PoolFsError.NoSpace);
+  }
+
   [Test]
   [Category("ErrorHandling")]
   public void Reserve_GivenNoRangeOrAHandleForReading_ThenItIsRefused() {
@@ -179,6 +280,48 @@ public class ReserveRoomTests {
 
     volume.GetContent("f", false).Should().HaveCount(10);
     volume.GetContent("twin", false).Should().Equal(1, 2, 3);
+  }
+
+  [Test]
+  [Category("HappyPath")]
+  public void LocalMember_GivenAFileWithHoles_ThenItNamesWhatIsMissingAndCanMakeTheHolesAgain() {
+    if (!OperatingSystem.IsLinux())
+      Assert.Ignore("Only on Linux: a member on Windows does not reserve room this way");
+
+    const int mega = 1 << 20;
+    var root = Path.Combine(Path.GetTempPath(), "dbroom-" + Guid.NewGuid().ToString("N"));
+    Directory.CreateDirectory(root);
+    var volume = new LocalVolumeIO(Guid.NewGuid(), "local", root, "PHYS-LOCAL");
+    try {
+      var data = new byte[mega];
+      new Random(1).NextBytes(data);
+      using (var stream = volume.OpenWrite("f", false, true)) {
+        stream.Write(data);
+        stream.Position = 8 * mega;
+        stream.Write(data);
+      }
+
+      if (volume.MissingRoom("f", false, 0, 9 * mega) is not { } missing || (volume.Caps & BackendCaps.Sparse) == 0)
+        Assert.Ignore("The temp folder's filesystem does not name holes, or has none");
+      else {
+        missing.Should().Equal((mega, 7 * mega)); // not written back yet, and still no hole
+        volume.MissingRoom("f", false, 2 * mega + 5, 10)!.Should().ContainSingle().Which.Offset.Should().Be(2 * mega, "whole blocks are taken");
+        volume.MissingRoom("f", false, 8 * mega, 4 * mega).Should().Equal((9 * mega, 3 * mega));
+
+        volume.TryReserveRoom("f", false, 2 * mega, mega).Should().BeTrue();
+        volume.MissingRoom("f", false, 0, 9 * mega).Should().Equal([(mega, mega), (3 * mega, 5 * mega)], "room taken but not written is no hole");
+
+        volume.TryReserveRoom("f", false, 0, 9 * mega).Should().BeTrue();
+        volume.MissingRoom("f", false, 0, 9 * mega).Should().BeEmpty();
+        volume.TryPunchHole("f", false, mega, mega).Should().BeTrue();
+        volume.TryPunchHole("f", false, 3 * mega, 5 * mega).Should().BeTrue();
+        volume.MissingRoom("f", false, 0, 9 * mega).Should().Equal((mega, mega), (3 * mega, 5 * mega));
+        File.ReadAllBytes(Directory.EnumerateFiles(root, "f", SearchOption.AllDirectories).Single()).Should().Equal([.. data, .. new byte[7 * mega], .. data]);
+      }
+    } finally {
+      volume.ReleaseIdleResources();
+      Directory.Delete(root, true);
+    }
   }
 
   [Test]

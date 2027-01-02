@@ -5129,40 +5129,47 @@ public sealed class PoolFileSystem : IPoolFileSystem {
   /// stamp a file they reserve room for, and a later stamp would pass for an edit.
   /// </summary>
   private void _ReserveOnCopies(string path, string dataPath, IReadOnlyList<PhysicalCopy> copies, (long Offset, long Length) room) {
-    var touched = new List<(PhysicalCopy Copy, FileMeta? Before)>();
+    var wanted = new List<(PhysicalCopy Copy, FileMeta? Before, IReadOnlyList<(long Offset, long Length)> Missing)>();
+    var touched = new List<(PhysicalCopy Copy, FileMeta? Before, IReadOnlyList<(long Offset, long Length)> Missing)>();
     var reserved = 0;
     PoolFsException? failure = null;
+
+    foreach (var copy in copies.Where(c => c.Volume.IsOnline))
+      _UnlessItFails(copy, () => {
+        var before = copy.Volume.Stat(dataPath, copy.Shadow);
+        wanted.Add((copy, before, _MissingRoom(copy, before?.Length ?? 0)));
+      });
+
+    // asked first: a disk told to find room it has not got may write out everything it holds before it says so,
+    // and it knows nothing of the room its members keep free
+    foreach (var disk in wanted.GroupBy(w => w.Copy.Volume.PhysicalVolumeId, StringComparer.OrdinalIgnoreCase)) {
+      var volume = disk.First().Copy.Volume;
+      var missing = disk.Sum(w => w.Missing.Sum(m => (decimal)m.Length)); // a program may ask for more than a long can add up
+      if (volume.BytesTotal > 0 && missing > 0 && missing > volume.BytesFree - disk.Select(w => w.Copy.Volume.MemberId).Distinct().Sum(this._ReserveOf))
+        throw new PoolFsException(PoolFsError.NoSpace, $"{volume.DisplayName} has no room for {missing:N0} more bytes of '{path}'");
+    }
+
     try {
-      foreach (var copy in copies) {
-        if (!copy.Volume.IsOnline)
-          continue;
+      foreach (var want in wanted)
+        _UnlessItFails(want.Copy, () => {
+          touched.Add(want);
+          if (!want.Copy.Volume.TryReserveRoom(dataPath, want.Copy.Shadow, room.Offset, room.Length))
+            throw _CannotReserve(want.Copy);
 
-        try {
-          touched.Add((copy, copy.Volume.Stat(dataPath, copy.Shadow)));
-          // asked first: a disk told to find room it has not got may write out everything it holds before it says so
-          // (what the file occupies already may be part of this range, so it is not counted as missing)
-          if (copy.Volume.BytesTotal > 0 && room.Length - Math.Max(0, copy.Volume.AllocatedBytes(dataPath, copy.Shadow)) > copy.Volume.BytesFree)
-            throw new PoolFsException(PoolFsError.NoSpace, $"{copy.Volume.DisplayName} has no room for '{path}' to grow to {room.Offset + room.Length:N0} bytes");
-
-          if (!copy.Volume.TryReserveRoom(dataPath, copy.Shadow, room.Offset, room.Length))
-            throw new PoolFsException(PoolFsError.NotSupported, $"{copy.Volume.DisplayName} cannot reserve room for '{path}'");
-
-          _KeepWriteTime(copy, touched[^1].Before);
+          _KeepWriteTime(want.Copy, want.Before);
           ++reserved;
-        } catch (PoolFsException e) when (e.Error is PoolFsError.IoError or PoolFsError.Offline) {
-          this._NoteMemberFault(copy.Volume.MemberId);
-          failure = e;
-        }
-      }
+        });
 
       if (reserved == 0)
         throw failure ?? new PoolFsException(PoolFsError.Offline, $"No copy of '{path}' is reachable");
     } catch (PoolFsException) {
-      foreach (var (copy, before) in touched)
+      foreach (var (copy, before, missing) in touched)
         try {
           if (before is not { } meta)
             continue;
 
+          foreach (var (offset, length) in missing.Where(m => m.Offset < meta.Length))
+            copy.Volume.TryPunchHole(dataPath, copy.Shadow, offset, length); // was a hole, and this file is still ours alone
           copy.Volume.Truncate(dataPath, copy.Shadow, meta.Length); // frees what lies past the end
           _KeepWriteTime(copy, before);
         } catch (PoolFsException) {
@@ -5171,6 +5178,31 @@ public sealed class PoolFileSystem : IPoolFileSystem {
 
       throw;
     }
+
+    void _UnlessItFails(PhysicalCopy copy, Action action) {
+      try {
+        action();
+      } catch (PoolFsException e) when (e.Error is PoolFsError.IoError or PoolFsError.Offline) {
+        this._NoteMemberFault(copy.Volume.MemberId);
+        failure = e;
+      }
+    }
+
+    // What lies past the end is given back with a cut. A hole inside has to be known to be made again, and a
+    // disk that cannot do that is not asked to fill it.
+    IReadOnlyList<(long Offset, long Length)> _MissingRoom(PhysicalCopy copy, long size) {
+      var (volume, shadow) = (copy.Volume, copy.Shadow);
+      var missing = volume.MissingRoom(dataPath, shadow, room.Offset, room.Length);
+      var mayHaveHoles = room.Offset < size && (missing is null ? volume.AllocatedBytes(dataPath, shadow) < size
+        : (volume.Caps & BackendCaps.Sparse) == 0 && missing.Any(m => m.Offset < size));
+      if (mayHaveHoles)
+        throw _CannotReserve(copy);
+
+      var pastEnd = Math.Max(room.Offset, size);
+      return missing ?? (room.Offset + room.Length > pastEnd ? [(pastEnd, room.Offset + room.Length - pastEnd)] : []);
+    }
+
+    PoolFsException _CannotReserve(PhysicalCopy copy) => new(PoolFsError.NotSupported, $"{copy.Volume.DisplayName} cannot reserve room for '{path}'");
 
     void _KeepWriteTime(PhysicalCopy copy, FileMeta? before) {
       if (before is { } meta && (copy.Volume.Caps & BackendCaps.Timestamps) != 0)

@@ -597,6 +597,16 @@ public sealed class LocalVolumeIO(Guid memberId, string displayName, string root
     }
   });
 
+  public IReadOnlyList<(long Offset, long Length)>? MissingRoom(string relativePath, bool shadow, long offset, long length) => this._Guard(() => {
+    var physical = this._Resolve(relativePath, shadow);
+    var lease = this._pool.Rent(physical, writable: true, create: false);
+    try {
+      return SpaceNative.MissingRoom(lease.Handle, physical, offset, length);
+    } finally {
+      lease.Release();
+    }
+  });
+
   public long AllocatedBytes(string relativePath, bool shadow) => this._Guard(() => SpaceNative.AllocatedBytes(this._Resolve(relativePath, shadow)));
 
   /// <summary>

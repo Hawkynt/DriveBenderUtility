@@ -157,6 +157,13 @@ public interface IVolumeIO {
   /// </summary>
   bool TryReserveRoom(string relativePath, bool shadow, long offset, long length) => false;
 
+  /// <summary>
+  /// The parts of a range that the file has no room for yet, holes inside it and what lies past its
+  /// end, in order and widened to whole blocks; null when this storage cannot say. Room that is taken
+  /// but not written yet is not missing.
+  /// </summary>
+  IReadOnlyList<(long Offset, long Length)>? MissingRoom(string relativePath, bool shadow, long offset, long length) => null;
+
   /// <summary>Bytes the file actually occupies on the storage, or -1 when unknown.</summary>
   long AllocatedBytes(string relativePath, bool shadow) => -1;
 

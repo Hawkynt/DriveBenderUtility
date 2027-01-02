@@ -32,8 +32,13 @@ public enum VolumeOp {
 public sealed class FakeVolumeIO(Guid memberId, string displayName, string physicalVolumeId, long capacity = 1L << 40) : IVolumeIO {
 
   private sealed class FakeFile {
-    /// <summary>Bytes released to the filesystem by punching holes; cleared by any later write.</summary>
-    public long HoleBytes;
+    /// <summary>Ranges released to the filesystem by punching holes, in order; cleared by any later write.</summary>
+    public List<(long Start, long End)> Holes = [];
+
+    public long HoleBytes => this.Holes.Sum(h => h.End - h.Start);
+
+    public void Fill(long start, long end)
+      => this.Holes = [.. this.Holes.SelectMany(h => new[] { (h.Start, End: Math.Min(h.End, start)), (Start: Math.Max(h.Start, end), h.End) }).Where(h => h.End > h.Start)];
 
     /// <summary>Room taken past the end of the content.</summary>
     public long ReservedBytes;
@@ -78,7 +83,7 @@ public sealed class FakeVolumeIO(Guid memberId, string displayName, string physi
   /// </summary>
   public bool IsCaseSensitive => false;
 
-  public BackendCaps Caps { get; init; } = BackendCaps.RandomRead | BackendCaps.RandomWrite | BackendCaps.AtomicRename | BackendCaps.DurableFlush | BackendCaps.List | BackendCaps.Delete | BackendCaps.Timestamps;
+  public BackendCaps Caps { get; set; } = BackendCaps.RandomRead | BackendCaps.RandomWrite | BackendCaps.AtomicRename | BackendCaps.DurableFlush | BackendCaps.List | BackendCaps.Delete | BackendCaps.Timestamps;
 
   public long BytesUsed {
     get { lock (this._lock) return this._BytesUsedLocked; }
@@ -90,7 +95,7 @@ public sealed class FakeVolumeIO(Guid memberId, string displayName, string physi
 
   public long BytesTotal => this.Capacity;
 
-  private long _BytesUsedLocked => this._files.Values.Sum(f => f.Current.Length + f.ReservedBytes);
+  private long _BytesUsedLocked => this._files.Values.Sum(f => f.Current.Length + f.ReservedBytes - f.HoleBytes);
 
   #region fault injection
 
@@ -301,7 +306,8 @@ public sealed class FakeVolumeIO(Guid memberId, string displayName, string physi
         return true;
 
       Array.Clear(file.Current, (int)offset, (int)(end - offset)); // a hole reads as zeros
-      file.HoleBytes = Math.Min(file.Current.Length, file.HoleBytes + (end - offset));
+      file.Fill(offset, end);
+      file.Holes = [.. file.Holes.Append((offset, end)).Order()];
       this._Changed(file);
       return true;
     }
@@ -318,17 +324,44 @@ public sealed class FakeVolumeIO(Guid memberId, string displayName, string physi
       this._Check(VolumeOp.Truncate);
       var file = this._files.GetValueOrDefault(PoolPaths.ToPhysical(relativePath, shadow))
                  ?? throw new PoolFsException(PoolFsError.NotFound, $"File not found: {relativePath}");
-      var more = offset + length - file.Current.Length - file.ReservedBytes;
-      if (more <= 0)
+      var missing = _MissingRoom(file, offset, length);
+      if (missing.Count == 0)
         return true;
-      if (this._BytesUsedLocked + more > this._capacity)
+      if (this._BytesUsedLocked + missing.Sum(m => m.Length) > this._capacity)
         throw new PoolFsException(PoolFsError.NoSpace, $"No room on '{this.DisplayName}'");
 
-      file.ReservedBytes += more;
+      file.Fill(offset, offset + length);
+      file.ReservedBytes = Math.Max(file.ReservedBytes, offset + length - file.Current.Length);
       file.LastWriteTimeUtc = DateTime.UtcNow; // as ext4 and btrfs do
       return true;
     }
   }
+
+  /// <summary>Whether this storage can say where a file has holes (tmpfs cannot).</summary>
+  public bool CanNameHoles { get; set; } = true;
+
+  /// <summary>Called once the pool has asked what is missing, before it takes any of it.</summary>
+  public Action? OnMissingRoomTold { get; set; }
+
+  public IReadOnlyList<(long Offset, long Length)>? MissingRoom(string relativePath, bool shadow, long offset, long length) {
+    if (!this.CanNameHoles)
+      return null;
+
+    List<(long Offset, long Length)> missing;
+    lock (this._lock) {
+      var file = this._files.GetValueOrDefault(PoolPaths.ToPhysical(relativePath, shadow))
+                 ?? throw new PoolFsException(PoolFsError.NotFound, $"File not found: {relativePath}");
+      missing = _MissingRoom(file, offset, length);
+    }
+
+    this.OnMissingRoomTold?.Invoke();
+    return missing;
+  }
+
+  private static List<(long Offset, long Length)> _MissingRoom(FakeFile file, long offset, long length)
+    => [.. file.Holes.Append((file.Current.Length + file.ReservedBytes, long.MaxValue))
+      .Select(h => (Start: Math.Max(h.Item1, offset), End: Math.Min(h.Item2, offset + length)))
+      .Where(h => h.End > h.Start).Select(h => (h.Start, h.End - h.Start))];
 
   public long AllocatedBytes(string relativePath, bool shadow) {
     lock (this._lock) {
@@ -412,6 +445,7 @@ public sealed class FakeVolumeIO(Guid memberId, string displayName, string physi
       var resized = new byte[length];
       Array.Copy(file.Current, resized, Math.Min(file.Current.Length, length));
       file.ReservedBytes = Math.Max(0, length <= file.Current.Length ? 0 : file.ReservedBytes - (length - file.Current.Length));
+      file.Fill(length, long.MaxValue);
       file.Current = resized;
       file.LastWriteTimeUtc = DateTime.UtcNow;
       this._Changed(file);
@@ -686,14 +720,14 @@ public sealed class FakeVolumeIO(Guid memberId, string displayName, string physi
           var resized = new byte[end];
           Array.Copy(file.Current, resized, file.Current.Length);
           file.ReservedBytes = Math.Max(0, file.ReservedBytes - (resized.Length - file.Current.Length));
-        file.Current = resized;
+          file.Current = resized;
         }
 
         Array.Copy(buffer, offset, file.Current, this._position, accepted);
         Interlocked.Add(ref owner._bytesWritten, accepted);
         this._position = end;
         file.LastWriteTimeUtc = DateTime.UtcNow;
-        file.HoleBytes = 0; // written into: allocated again, conservatively all of it
+        file.Holes = []; // written into: allocated again, conservatively all of it
         owner._Changed(file);
 
         if (tornWrite)
@@ -725,6 +759,7 @@ public sealed class FakeVolumeIO(Guid memberId, string displayName, string physi
       lock (owner._lock) {
         var resized = new byte[value];
         Array.Copy(file.Current, resized, Math.Min(file.Current.Length, value));
+        file.Fill(value, long.MaxValue);
         file.ReservedBytes = Math.Max(0, file.ReservedBytes - (resized.Length - file.Current.Length));
         file.Current = resized;
         owner._Changed(file);
