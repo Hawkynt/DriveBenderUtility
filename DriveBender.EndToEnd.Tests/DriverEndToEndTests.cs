@@ -297,9 +297,6 @@ public class DriverEndToEndTests {
   public void FreeSpace_GivenTheMountedVolume_ThenTheOsReportsPlausibleCapacity() {
     // FR-STAT: the pool reports aggregate capacity, and the OS surfaces it — a zero here is what
     // makes an installer or a copy dialog refuse to write to the pool
-    if (!OperatingSystem.IsWindows())
-      Assert.Ignore("DriveInfo reports the backing filesystem for a FUSE mountpoint path, not the pool");
-
     var drive = new DriveInfo(this._pool.MountPath);
     drive.TotalSize.Should().BeGreaterThan(0, "a mounted pool must report a total size");
     drive.AvailableFreeSpace.Should().BeGreaterThan(0, "a mounted pool must report free space");

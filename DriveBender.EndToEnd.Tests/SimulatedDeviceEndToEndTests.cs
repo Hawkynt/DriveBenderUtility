@@ -260,38 +260,6 @@ public class SimulatedDeviceEndToEndTests {
 
   #region tiering across storage that is genuinely unequal
 
-  /// <summary>
-  /// Skips unless the landing zone actually has room to be one.
-  ///
-  /// <c>ChoosePrimaryTarget</c> offers a new file to the fast tier only while that tier is below its
-  /// own low watermark (75% by default) and falls back to capacity otherwise — deliberately, because
-  /// filling a nearly-full fast tier is how a landing zone stops working. So on a host whose disk is
-  /// already past that mark the pool declines to use it, every tiering claim below is false, and
-  /// nothing is wrong. That is exactly what happens on a CI worker, whose system disk runs at over
-  /// 80% used, and it is why the burst there lands on the capacity tier.
-  /// </summary>
-  private static void _RequireTheFastTierHasRoom(StorageKind fast) {
-    var where = fast.Path ?? Path.GetTempPath();
-    double used;
-    try {
-      var drive = new DriveInfo(OperatingSystem.IsWindows() ? Path.GetPathRoot(where)! : where);
-      if (drive.TotalSize <= 0)
-        return; // cannot tell; let the scenario run rather than skip on a failed probe
-
-      used = 1.0 - drive.AvailableFreeSpace / (double)drive.TotalSize;
-    } catch (Exception) {
-      return;
-    }
-
-    const double lowWatermark = 0.75; // tiers.fast.lowWatermark
-    if (used > lowWatermark)
-      Assert.Ignore(
-        $"the landing zone would sit on '{where}', which is {used * 100:F0}% used — past the fast "
-        + $"tier's {lowWatermark * 100:F0}% low watermark, so the pool correctly refuses to place new "
-        + "data there and no tiering claim can be demonstrated on this host.");
-  }
-
-
   /// <summary>Fast tier in front of slow capacity, across the range of speeds a real pool meets.</summary>
   private static IEnumerable<TestCaseData> _TieringPairs() {
     yield return new TestCaseData(StorageKind.Ram, StorageKind.SimulatedSdCard).SetName("{m}(RAM over SD card)");
@@ -311,7 +279,7 @@ public class SimulatedDeviceEndToEndTests {
             + "deliberately on a quiet machine and read the printed numbers. The half of this claim "
             + "that needs no clock — that new data lands on the fast tier — is next door and stays "
             + "in the battery.")]
-  [Description("Prices a write burst absorbed through a landing zone against the same burst written straight to the capacity tier.")]
+  [Description("Prices a write burst absorbed through a landing zone against the same burst written straight to the capacity tier. By hand: a burst this short says more about a shared machine than about the tier.")]
   public void Tiering_GivenAFastLandingZoneOverSlowCapacity_ThenTheBurstRunsAtTheFastTiersPace(
     StorageKind fast, StorageKind slow) {
     // The claim needs headroom to be visible. Against a capacity tier at 140 MiB/s, a landing zone
@@ -320,14 +288,6 @@ public class SimulatedDeviceEndToEndTests {
     // it read 186 MiB/s against the capacity tier's 140, which IS faster and is not convincingly so.
     // Skipping is the honest answer; lowering the bar until this pairing passed would have made the
     // scenario agree with itself on every pairing while distinguishing nothing.
-    // The landing zone has to have room to BE one; see _RequireTheFastTierHasRoom. This replaced a
-    // blanket hold-back on Windows, which was the wrong diagnosis: the burst was landing on the
-    // capacity tier there because the runner's system disk sits past the fast tier's low watermark
-    // and the pool was correctly declining to fill it, not because tiering is broken on that
-    // platform. The companion scenario above is what settled it, by asking where the data went
-    // instead of how fast it got there.
-    _RequireTheFastTierHasRoom(fast);
-
     const double neededSpread = 4.0;
     if (fast.MaxThroughput > 0 && fast.MaxThroughput < slow.MaxThroughput * neededSpread)
       Assert.Ignore(
@@ -352,7 +312,7 @@ public class SimulatedDeviceEndToEndTests {
       throughTheSlowTier = size / clock.Elapsed.TotalSeconds;
     }
 
-    using var pool = MountedPool.Create(members: 2, landingZones: 1, storageKinds: [fast, slow]);
+    using var pool = MountedPool.Create(members: 2, landingZones: 1, poolDefaults: MountedPool.AlwaysLanding, storageKinds: [fast, slow]);
 
     var stopwatch = Stopwatch.StartNew();
     File.WriteAllBytes(pool.PathTo("burst.bin"), content);
@@ -383,15 +343,10 @@ public class SimulatedDeviceEndToEndTests {
   [Description("A burst written to a tiered pool lands on the FAST tier, which is the timing-free half of what a landing zone promises.")]
   public void Tiering_GivenAFastLandingZoneOverSlowCapacity_ThenTheBurstLandsOnTheFastTier(
     StorageKind fast, StorageKind slow) {
-    // The rate half of this claim is held back on Windows, where a tiered pool absorbs at its
-    // capacity tier's pace. This is the half that needs no clock, and it runs everywhere — so it
-    // says which of the two possible causes is at work. If the burst is NOT on the fast tier, the
-    // fault is in placement; if it IS, placement is fine and whatever paces the write sits
-    // downstream of it. Either answer narrows the search, and neither depends on how fast the
-    // machine happens to be.
-    _RequireTheFastTierHasRoom(fast);
-
-    using var pool = MountedPool.Create(members: 2, landingZones: 1, storageKinds: [fast, slow]);
+    // No clock here: if the burst is not on the fast tier, the fault is in placement; if it is, whatever paces the
+    // write sits after it. The fast tier takes files however full the host's disk is, as on a CI worker (86%) it
+    // would rightly decline them and there would be nothing to see.
+    using var pool = MountedPool.Create(members: 2, landingZones: 1, poolDefaults: MountedPool.AlwaysLanding, storageKinds: [fast, slow]);
 
     var size = (int)Math.Min(slow.MaxThroughput * 2, 16 * 1024 * 1024);
     var content = _Payload(size, 913);

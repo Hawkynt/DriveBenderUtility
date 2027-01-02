@@ -2,8 +2,8 @@ using System.Diagnostics;
 
 namespace DivisonM.EndToEnd.Tests.TestSupport;
 
-/// <summary>One writable scratch directory on one device, with what that device measured at.</summary>
-public sealed record StorageDevice(string Path, string DeviceId, double WriteBytesPerSecond) {
+/// <summary>One writable scratch directory on one device, with what that device measured at; <paramref name="Made"/> if the suite made it.</summary>
+public sealed record StorageDevice(string Path, string DeviceId, double WriteBytesPerSecond, bool Made = false) {
   public double WriteMiBPerSecond => this.WriteBytesPerSecond / (1024 * 1024);
   public override string ToString() => $"'{this.Path}' ({this.WriteMiBPerSecond:F1} MiB/s written)";
 }
@@ -21,13 +21,17 @@ public sealed record StorageDevice(string Path, string DeviceId, double WriteByt
 /// </summary>
 public static class StorageDevices {
 
-  private static readonly Lazy<IReadOnlyList<StorageDevice>> _devices = new(_Discover);
+  private static readonly Lazy<IReadOnlyList<StorageDevice>> _found = new(() => _Discover(_Candidates(), false));
+  private static readonly Lazy<IReadOnlyList<StorageDevice>> _made = new(() => _Discover(TestVolumes.Paths, true));
 
   /// <summary>Bytes a scenario must be able to put on a device before it is worth using.</summary>
   public const long MINIMUM_FREE_BYTES = 48L * 1024 * 1024;
 
-  /// <summary>Everything usable, slowest first. Empty on a machine with nothing but its system disk.</summary>
-  public static IReadOnlyList<StorageDevice> All => _devices.Value;
+  /// <summary>The devices this machine has, slowest first. Empty with nothing but a system disk.</summary>
+  public static IReadOnlyList<StorageDevice> Found => _found.Value;
+
+  /// <summary>Everything usable, slowest first: what the machine has, else the volumes the suite may make.</summary>
+  public static IReadOnlyList<StorageDevice> All => Found.Count > 0 ? Found : _made.Value;
 
   /// <summary>The slowest usable device — what a scenario about a slow tier wants.</summary>
   public static StorageDevice? Slowest => All.Count > 0 ? All[0] : null;
@@ -40,10 +44,13 @@ public static class StorageDevices {
   /// </summary>
   public static IReadOnlyList<StorageDevice> Fastest => [.. All.Reverse()];
 
-  /// <summary>Free space on the filesystem holding a path — the PATH on Unix, the drive root on Windows.</summary>
+  /// <summary>What <see cref="DriveInfo"/> wants for the filesystem holding a path: the path itself on Unix, the drive root on Windows.</summary>
+  public static string VolumeOf(string path) => OperatingSystem.IsWindows() ? Path.GetPathRoot(path)! : path;
+
+  /// <summary>Free space on the filesystem holding a path.</summary>
   public static long FreeBytesOf(string path) {
     try {
-      return new DriveInfo(OperatingSystem.IsWindows() ? Path.GetPathRoot(path)! : path).AvailableFreeSpace;
+      return new DriveInfo(VolumeOf(path)).AvailableFreeSpace;
     } catch (Exception) {
       return 0;
     }
@@ -76,7 +83,7 @@ public static class StorageDevices {
     }
   }
 
-  private static IReadOnlyList<StorageDevice> _Discover() {
+  private static IReadOnlyList<StorageDevice> _Discover(IEnumerable<string> candidates, bool made) {
     var found = new List<StorageDevice>();
     var seen = new HashSet<string>(StringComparer.Ordinal);
 
@@ -85,7 +92,7 @@ public static class StorageDevices {
     if (DeviceIdOf(Path.GetTempPath()) is { } temporary)
       seen.Add(temporary);
 
-    foreach (var candidate in _Candidates()) {
+    foreach (var candidate in candidates) {
       if (!_Usable(candidate))
         continue;
 
@@ -95,7 +102,7 @@ public static class StorageDevices {
 
       var rate = ProbeWriteRate(candidate, 4 * 1024 * 1024);
       if (rate > 0)
-        found.Add(new(candidate, deviceId, rate));
+        found.Add(new(candidate, deviceId, rate, made));
     }
 
     found.Sort((left, right) => left.WriteBytesPerSecond.CompareTo(right.WriteBytesPerSecond));
@@ -126,7 +133,8 @@ public static class StorageDevices {
     // failure than the coverage those scenarios were contributing.
     //
     // A runner that genuinely has a second device says so with DBE2E_DEVICES, which is what the
-    // override is for. Without it, this machine has none — deterministically, every run.
+    // override is for. Without it, this machine has none — deterministically, every run — and the scenarios
+    // get the volumes the suite makes itself (TestVolumes).
     if (Environment.GetEnvironmentVariable("CI") is { Length: > 0 })
       yield break;
 

@@ -1759,6 +1759,17 @@ UC3 real power-loss simulation via forced process kill mid-drain; a
 manifest-pool E2E spanning local + UNC + SFTP members mounted via CLI (Windows)
 and fstab helper (Linux).
 
+`TST-BOTH` (Must): an end-to-end scenario runs on Windows and on Linux.
+- *Given* a scenario one system cannot express, *then* its description names the system it runs on and why
+  (`Only on Linux: …`, `Only on Windows: …`); a measurement that is not part of every run says `By hand: …`.
+  `docs/EndToEndCoverage.md` prints the description, so the reason stands beside the word "skipped".
+- *Given* a scenario about a member that fails or refuses writes, *then* the member stays present: its marker
+  can be seen, its files cannot be opened (or not for writing). On Linux permission bits do that, on Windows an
+  access rule.
+- *Given* a scenario that needs a second disk on a machine without one, *then* the suite makes small volumes of
+  its own where it may (`CI`, or `DBE2E_VOLUMES=1`): a `tmpfs` of fixed size on Linux, a virtual disk on Windows.
+  Where such a disk has to be slow, the pool's own limit makes it slow, so the speed is known and not measured.
+
 ### 11.7 GUI tests (`TST-UI`, Should)
 ViewModels are unit-tested headless (MVVM, no window needed): every settings
 panel round-trips to the same validated config layer and **rejects the exact same

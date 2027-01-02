@@ -221,7 +221,7 @@ public class PerformanceMatrixEndToEndTests {
   [Test]
   [Order(1)]
   [Category("Performance")]
-  [Description("Sequential throughput for a 1.5 GiB file: written, read back warm from cache, and read cold from storage.")]
+  [Description("Sequential throughput for a 1.5 GiB file: written, read back warm from cache, and read cold from storage. By hand: a benchmark that moves about 7.5 GiB.")]
   public void Large_SequentialThroughput_AcrossTiers() {
     var cachedWrite = _WriteLarge(_cached, "large.bin");
     _Record("RAM cache", "sequential write, 1.5 GiB", "1", _Rate(cachedWrite));
@@ -330,7 +330,7 @@ public class PerformanceMatrixEndToEndTests {
   [Test]
   [Order(2)]
   [Category("Performance")]
-  [Description("Random 4 KiB read IOPS on a large file, from cache and from storage, single- and multi-threaded.")]
+  [Description("Random 4 KiB read IOPS on a large file, from cache and from storage, single- and multi-threaded. By hand: a benchmark that moves about 7.5 GiB.")]
   public void Large_RandomReadIops_AcrossTiersAndConcurrency() {
     const long blocks = _LARGE / _RANDOM_BLOCK;
 
@@ -370,7 +370,7 @@ public class PerformanceMatrixEndToEndTests {
   [Test]
   [Order(3)]
   [Category("Performance")]
-  [Description("Small-file (<4 KiB) create/write/close and read IOPS, single- and multi-threaded.")]
+  [Description("Small-file (<4 KiB) create/write/close and read IOPS, single- and multi-threaded. By hand: a benchmark that moves about 7.5 GiB.")]
   public void Small_FileIops_AcrossConcurrency() {
     var content = _Chunk(0, _SMALL);
 
@@ -428,7 +428,7 @@ public class PerformanceMatrixEndToEndTests {
   [Test]
   [Order(4)]
   [Category("Performance")]
-  [Description("What overlapping the block loads is worth: one storage held at queue depth 1, the same storage overlapped, and a file whose two copies are read together.")]
+  [Description("What overlapping the block loads is worth: one storage held at queue depth 1, the same storage overlapped, and a file whose two copies are read together. By hand: a benchmark that moves about 7.5 GiB.")]
   public void Scatter_OverlappedIoAcrossStorages() {
     var serial = _ColdRead(_serialIo, "scatter.bin");
     _Record("Scatter", $"sequential read, {_SCATTER / (1024 * 1024)} MiB, queue depth 1", "1", _Rate(serial));
