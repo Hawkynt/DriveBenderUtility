@@ -30,7 +30,13 @@ public sealed class WinFspAdapter(IPoolFileSystem pool, string volumeLabel) : Fi
 
   private const int STATUS_DEVICE_NOT_READY = unchecked((int)0xC00000A3);
 
-  private static int _Translate(PoolFsException e) => e.Error switch {
+  /// <summary>Maps an engine error onto an NTSTATUS; the reason goes into the log, as the application sees a code only.</summary>
+  private static int _Translate(PoolFsException e) {
+    e.LogFault();
+    return _Map(e);
+  }
+
+  private static int _Map(PoolFsException e) => e.Error switch {
     PoolFsError.NotFound => STATUS_OBJECT_NAME_NOT_FOUND,
     PoolFsError.AccessDenied => STATUS_ACCESS_DENIED,
     // a member offline / ack quorum not met is a "device not ready", not an anonymous I/O error

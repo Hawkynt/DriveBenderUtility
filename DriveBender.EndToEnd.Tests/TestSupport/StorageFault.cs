@@ -7,7 +7,7 @@ namespace DivisonM.EndToEnd.Tests.TestSupport;
 /// Makes a storage fail, or refuse writes, while its path stays: the dying disk, as opposed to the pulled one.
 ///
 /// Windows denies it by an access rule that everything below inherits; a deny goes before every allow, also for an
-/// administrator. Files are still seen and none can be opened. Linux can take the permission bits of folders only: the
+/// administrator, once <see cref="BackupRights"/> are given up. Files are still seen and none can be opened. Linux can take the permission bits of folders only: the
 /// pool shows the mode of a stored file as its own, so a changed one would be a changed file and not a failing disk. A
 /// closed root hides the member's marker too, and the pool soon takes such a member for unplugged (docs/Issues.md).
 /// Both are checked when a file is opened, so handles that are open already go on working.

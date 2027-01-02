@@ -754,6 +754,11 @@ public interface IPoolFileSystem : IDisposable {
 **Error contract (`FR-ERRNO`, Must):** every failure maps to a stable
 platform-neutral `PoolFsError` enum (NotFound, AccessDenied, Exists, NotEmpty,
 NoSpace, IoError, StaleHandle, …); adapters translate to NTSTATUS / errno.
+- *Given* an operation the pool could not carry out (member offline, too few copies, I/O error, no space,
+  stale handle), *when* an adapter answers it, *then* the log names the error and the reason, the same on
+  Windows and Linux: the code alone tells the user nothing.
+- *Given* an ordinary answer (not found, exists, not empty, access denied, wrong kind, invalid argument, not
+  supported), *then* nothing is logged.
 
 ### 6.3 Path → placement resolver (CMP-PLACE)
 Translates a pool-relative path to concrete physical locations and decides where

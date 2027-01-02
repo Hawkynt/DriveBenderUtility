@@ -3026,6 +3026,18 @@ test uses one that stands still. How a pool in use places files has not changed.
 - Scenarios that need a second disk get two small volumes the suite mounts itself, in CI or with `DBE2E_VOLUMES=1`.
 - What is left says why in its description (`Only on …`, `By hand: …`), and `SuiteRulesTests` fails without it.
 
+### Resolved (found by CI on Windows): the log did not say why the pool refused an operation
+
+On Linux every error that is not an ordinary answer goes into the log with its reason. The adapters for WinFsp and
+Dokan only translated it: with too few copies reachable a user saw "The device is not ready", and the log did not
+say that `minCopiesBeforeAck` was the reason. All three adapters use `PoolFsException.LogFault` now.
+
+### Resolved (found by CI on Windows): a storage made read-only for a test still let files be renamed
+
+Git Bash, which starts the suite there, switches on `SeBackupPrivilege` and `SeRestorePrivilege`, and all it starts
+inherits them. They pass every access rule when a file is listed, renamed or deleted, not when it is read or
+written. The suite gives them up before the first test, for the mount processes too.
+
 ### Open: on Linux no end-to-end scenario has a member that stays present and fails
 
 Without root only the member's folder can be closed. Its marker cannot be seen then either, and the pool takes the
