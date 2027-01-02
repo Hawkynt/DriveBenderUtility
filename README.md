@@ -220,14 +220,17 @@ dbmount install-service --manifest MyPool --target X:\
 # Windows Explorer: register a right-click "mount" for *.dbpool.json manifests
 dbmount register-shell
 
-# Linux: install the systemd unit + mount.drivebender fstab helper; it prints the line that enables the pool
-sudo dbmount install-systemd --manifest MyPool      # a pool created with sudo; for your own give the path of its manifest
+# Linux: mount the pool at every boot, and now ("Mount at boot" in the dashboard does the same)
+sudo dbmount install-systemd --manifest MyPool --enable --now   # a pool created with sudo; for your own give the path of its manifest
+sudo dbmount uninstall-systemd --manifest MyPool                # stop that again; the pool and its files stay
 #   …or add to /etc/fstab, with the user who shall own the files:
 #   /etc/drivebenderutility/pools/<pool id>.json  /mnt/mypool  fuse.drivebender  uid=1000,gid=1000,_netdev  0 0
 ```
 
-On Linux the service mounts as root. The files belong to whoever called `sudo` (or to `--owner <uid>:<gid>`), and
-all users of the machine see the pool, as far as owner and mode allow.
+On Linux the service mounts as root. The files belong to whoever called `sudo` (or to `--owner <uid>:<gid>`), in the
+pool and on the member disks, and all users of the machine see the pool, as far as owner and mode allow. Without
+`--enable` the command only sets up the service and the `fstab` helper. The service has its own copy of the pool's
+settings: after a change run `install-systemd` again, or press "Set up again" in the dashboard.
 
 ### 3. Remote & cloud members
 

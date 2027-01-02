@@ -3046,3 +3046,43 @@ now"; the other tests with such a date use 2099.
 `Eject_GivenAMemberReturnsWhileIoIsInFlight` failed once on commit `cb32a07`, which has the repair of the
 stale copy above: the copy of `churn3.bin` on the returned member still differed from the file after two
 minutes. It passed in the CI runs after that and on Linux; the cause is not known.
+
+### Resolved: stopping the boot service on Linux killed the pool instead of unmounting it
+
+`systemctl stop`, and so every shutdown, sends SIGTERM, which the .NET runtime answers by ending the process.
+Nothing was flushed, and the target stayed behind as a dead mount ("Transport endpoint is not connected").
+The package test did not see it, as `mountpoint -q` says no to a dead mount as well. SIGTERM now unmounts and
+flushes like `dbmount unmount`. Where somebody has a file open the mount is detached, and after five seconds
+what is there is written and the process ends. The tests ask `/proc/mounts`.
+
+### Resolved: a pool could be mounted twice on Linux, by root and by a user
+
+The lock against two engines over the same disks lay in the folder of the registry, and root and every user
+have one of their own. A pool the boot service had mounted could be mounted again, repaired or purged from a
+user's dashboard. The lock is now a name of the whole machine as well (an abstract socket).
+
+### Resolved: a user's pools were gone from the dashboard once root had set up a boot service
+
+`/etc/drivebenderutility` was taken for everybody's registry as soon as it existed, also by users who cannot
+write it, and the first boot service creates it. A user with pools of their own now keeps them.
+
+### Resolved: a pool mounted at a path with a blank was never registered (Linux)
+
+`/proc/mounts` writes a blank as `\040`, and the path was compared as it stands there. Such a pool worked, but
+`dbmount status`, `unmount` and the dashboard did not know it.
+
+### Open: a pool with default settings does not mount on a machine with less than 8 GB of memory
+
+The read cache has 4 GiB by default, and all caches together may have half of the memory. Below that the mount
+ends with "over-commit the 'cacheHost.maxTotal' ceiling". Setting a smaller cache helps.
+
+### Open: a purge from the dashboard shows no progress
+
+`/api/pool/purge` wraps the ticket of its job once too often, so the page takes the purge for finished at once
+and shows neither its progress nor its failure. Read in the code, not repaired.
+
+### Open: a restore with `sudo` while the pool is not mounted makes root's copies (Linux)
+
+`--owner` belongs to the mount. `sudo dbmount pool-restore` on a pool that is not mounted writes the missing
+copies as root. The pool shows them as the user's all the same; on the disk they are root's until the file is
+written again. Read in the code, not repaired.

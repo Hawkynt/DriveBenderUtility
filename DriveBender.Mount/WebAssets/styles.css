@@ -516,3 +516,5 @@ header nav a[aria-current] { color: var(--text); background: var(--panel-2); box
   .ov-disks th, .ov-disks td { display: block; border: 0; padding: 2px 0; }
   .ov-disks td::before { content: attr(data-label) ": "; color: var(--muted); }
 }
+
+.boot pre { white-space: pre-wrap; overflow-wrap: anywhere; user-select: all; font-size: 12px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel-2); }

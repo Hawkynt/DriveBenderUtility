@@ -119,6 +119,9 @@ function burst(st, fromId, toId, cls, n, label) {
     setTimeout(() => st.svg.isConnected && spawnParticle(st.svg, d, cls, 850, i === 0 ? label : null), i * 140);
 }
 
+// Mounted by the boot service, which is in the registry of root and not in this manager's.
+function byBootService(pool) { return !pool.mounted && !!pool.boot && pool.boot.running; }
+
 function buildFlowmap(wrap, pool, fast, cap) {
   const rows = Math.max(fast.length, cap.length, 1);
   const H = Math.max(64, 12 + rows * 38);
@@ -143,7 +146,7 @@ function buildFlowmap(wrap, pool, fast, cap) {
     ${guides.map(d => `<path class="guide" d="${d}"/>`).join("")}
     <g class="fnode hub"><rect x="${pos.entry.x}" y="${pos.entry.y}" width="58" height="44" rx="8"/>
       <text x="${pos.entry.x + 29}" y="${pos.entry.y + 19}" text-anchor="middle">Pool I/O</text>
-      <text class="lat" x="${pos.entry.x + 29}" y="${pos.entry.y + 33}" text-anchor="middle">${esc(pool.mounted || "not mounted")}</text></g>
+      <text class="lat" x="${pos.entry.x + 29}" y="${pos.entry.y + 33}" text-anchor="middle">${esc(pool.mounted || (byBootService(pool) ? "at boot" : "not mounted"))}</text></g>
     <g class="fnode hub"><rect x="${pos.cache.x}" y="${pos.cache.y}" width="58" height="44" rx="8"/>
       <text x="${pos.cache.x + 29}" y="${pos.cache.y + 19}" text-anchor="middle">RAM</text>
       <text class="lat" data-cachesub="1" x="${pos.cache.x + 29}" y="${pos.cache.y + 33}" text-anchor="middle">cache</text></g>
@@ -174,7 +177,7 @@ function memberNodeId(st, pool, displayName) {
 function updateFlowmap(wrap, pool) {
   const fast = pool.members.filter(mm => mm.role === "landing");
   const cap = pool.members.filter(mm => mm.role !== "landing");
-  const sig = pool.members.map(mm => mm.id + mm.role + (mm.online ? 1 : 0)).join("|") + "|" + (pool.mounted || "");
+  const sig = pool.members.map(mm => mm.id + mm.role + (mm.online ? 1 : 0)).join("|") + "|" + (pool.mounted || byBootService(pool));
   let st = flowState.get(pool.id);
   if (!st || st.sig !== sig) {
     st = buildFlowmap(wrap, pool, fast, cap);
@@ -591,7 +594,10 @@ function patchCard(c, pool) {
   c.classList.toggle("degraded", !!pool.degraded);
   c.classList.toggle("spun-up", !!pool.mounted);
   const health = pool.degraded ? '<span class="badge warn">degraded</span>' : '<span class="badge ok">healthy</span>';
-  const mountBadge = pool.mounted ? `<span class="badge info" title="mounted at ${esc(pool.mounted)}">mounted ${esc(pool.mounted)}</span>` : "";
+  const byService = byBootService(pool);
+  const bootBadge = byService ? `<span class="badge info" title="the boot service keeps this pool mounted for all users of the machine">mounted by the boot service${pool.configuredTarget ? " " + esc(pool.configuredTarget) : ""}</span>`
+    : pool.boot && pool.boot.failing ? '<span class="badge warn" title="the boot service was started and the pool does not come up">boot service fails</span>' : "";
+  const mountBadge = bootBadge + (pool.mounted ? `<span class="badge info" title="mounted at ${esc(pool.mounted)}">mounted ${esc(pool.mounted)}</span>` : "");
   // a mounted pool always shows its live-stats section (zeros until the first snapshot lands);
   // an unmounted pool shows a hint where the stats will appear
   const m = pool.metrics || (pool.mounted ? {} : null);
@@ -622,7 +628,7 @@ function patchCard(c, pool) {
         <div class="bar write"><span style="width:${m.cacheWriteMaxBytes ? Math.min(100, Math.round(m.cacheWriteUsedBytes / m.cacheWriteMaxBytes * 100)) : 0}%"></span></div></div>
     </div>
     <div class="meter"><div class="label"><span>Hit-rate history (2 min)</span><span>read ${fmtBytes(m.readBytes)} · wrote ${fmtBytes(m.writtenBytes)} · drained ${m.drainedFiles||0}</span></div>
-      ${sparkline(hist)}</div>` : '<div class="nostats">📊 Mount the pool to see live I/O statistics.</div>'}`;
+      ${sparkline(hist)}</div>` : `<div class="nostats">📊 ${byService ? "The boot service runs this pool; its statistics are in the dashboard of root." : "Mount the pool to see live I/O statistics."}</div>`}`;
 
   // anti-flicker: only touch the DOM when the rendered HTML actually changed — rebuilding
   // identical nodes every second makes badges/emoji shimmer and closes an open role dropdown
@@ -661,7 +667,8 @@ function patchCard(c, pool) {
 
 // The buttons change only with what can be done to the pool, so a press is never lost to a refresh.
 function patchActions(c, actions) {
-  const key = `${!!c._pool.mounted}|${c._pool.source}`;
+  const byService = byBootService(c._pool);
+  const key = `${!!c._pool.mounted}|${c._pool.source}|${!!c._pool.boot}|${byService}`;
   if (c._actionsKey === key)
     return;
 
@@ -671,7 +678,7 @@ function patchActions(c, actions) {
   const add = (label, cls, fn) => { const b = el("button", cls, label); b.onclick = fn; actions.appendChild(b); };
   if (pool.mounted)
     add("Unmount", "", () => op("/api/pool/unmount?pool=" + pool.id));
-  else
+  else if (!byService) // a pool is mounted once
     add("Mount", "primary", () => mountPool(c._pool));
   add("Browse", "", () => browseDialog(c._pool, ""));
   add("Recycle bin", "", () => trashDialog(c._pool));
@@ -692,6 +699,8 @@ function patchActions(c, actions) {
     add("Duplication", "", () => duplicationDialog(c._pool));
   if (pool.source === "manifest")
     add("Settings", "", () => settingsDialog(c._pool));
+  if (pool.source === "manifest" && pool.boot)
+    add("Mount at boot", "", () => bootDialog(c._pool));
   if (pool.source === "manifest")
     add("Forget", "", () => confirm(`Remove "${c._pool.name}" from this machine's list? Data and on-disk markers are kept — the pool can be restored or re-imported later.`) && op("/api/pool/forget?pool=" + pool.id));
   add("Delete", "danger", () => confirm(`Delete pool "${c._pool.name}"? The manifest is removed; your files are kept on disk.`) && op("/api/pool/delete?pool=" + pool.id));
@@ -1279,6 +1288,48 @@ async function mountPool(pool) {
     const ok = await op("/api/pool/mount?pool=" + pool.id + "&target=" + encodeURIComponent(target));
     return ok ? null : "Mount failed.";
   }, "Mount");
+}
+
+// Mounting at boot: what the service does now, a button that changes it, and the command that does the same.
+async function bootDialog(pool) {
+  const body = el("div", "boot");
+  infoModal(`Mount at boot — ${pool.name}`, body);
+
+  async function show(message, command) {
+    const j = await fetch("/api/pool/boot?pool=" + pool.id, auth).then(r => r.json()).catch(() => ({ error: "the manager service does not answer" }));
+    if (!j.ok) { body.innerHTML = `<p class="err">${esc(j.error || "")}</p>`; return; }
+    const b = j.result;
+    const state = !b.installed ? "Not set up. The pool is mounted only when somebody mounts it."
+      : b.failing ? "Set up, but the pool does not come up. The reason is in the system's log:"
+      : b.running ? "Set up and running: the pool is mounted for all users of this machine."
+      : b.enabled ? "Set up: the pool is mounted at the next boot." : "Set up, but not started at boot.";
+    body.innerHTML = `
+      <p class="bootstate" role="status"><span class="badge ${b.failing ? "warn" : b.running ? "ok" : "info"}">${b.failing ? "fails" : b.running ? "running" : b.installed ? "waiting" : "off"}</span> ${esc(state)}</p>
+      ${b.failing ? `<pre>journalctl -u ${esc(b.unit)}</pre>` : ""}
+      ${b.outdated ? '<p class="warnings">⚠ The settings were changed since. The service uses them once it is set up again, which unmounts the pool for a moment.</p>' : ""}
+      ${b.target ? `<p class="hint">Mount location: <code>${esc(b.target)}</code></p>` : '<p class="warnings">⚠ The pool has no mount location. Set one in its settings first.</p>'}
+      ${b.secrets ? '<p class="hint">The service runs as root and cannot read your stored passwords: store those of the remote members with <code>sudo dbmount credential-set</code> too.</p>' : ""}
+      ${message ? `<p class="err">${esc(message)}</p>` : ""}
+      ${command ? `<p>Run this in a terminal instead:</p><pre class="bootcommand">${esc(command)}</pre>` : ""}
+      <div class="row bootactions"></div>`;
+    const actions = body.querySelector(".bootactions");
+    const add = (label, cls, enabled) => {
+      const button = el("button", cls, label);
+      button.onclick = async () => {
+        for (const other of actions.children) other.disabled = true;
+        button.textContent = "Waiting for the administrator's password…";
+        const r = await awaitJob(await post("/api/pool/boot?pool=" + pool.id, { enabled }));
+        await show(r.ok ? "" : r.error || "failed", r.ok ? "" : r.command || "");
+      };
+      actions.appendChild(button);
+    };
+    if (b.target && (!b.installed || !b.enabled || b.outdated))
+      add(b.installed ? "Set up again" : "Mount at every boot", "primary", true);
+    if (b.installed)
+      add("Stop and remove", "danger", false);
+  }
+
+  await show();
 }
 
 async function post(url, body) {

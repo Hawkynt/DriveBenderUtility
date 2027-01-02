@@ -1,3 +1,4 @@
+using System.Net.Sockets;
 using System.Text.Json;
 using DivisonM.Vfs;
 using DivisonM.Vfs.Changes;
@@ -87,12 +88,37 @@ public sealed class MountRegistry(IHostEnvironment host, Actor? actor = null, Ac
   public IDisposable? TryAcquireMountLock(Guid poolId) {
     this._EnsureSecureDir();
     var path = Path.Combine(this._Directory, $"{poolId:D}.mountlock");
+    FileStream held;
     try {
-      return new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None, 1, FileOptions.DeleteOnClose);
+      held = new(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None, 1, FileOptions.DeleteOnClose);
     } catch (IOException) {
       return null; // another mount process holds it
     } catch (UnauthorizedAccessException) {
       return null;
+    }
+
+    if (!OperatingSystem.IsLinux())
+      return held;
+
+    // On Linux root and every user have a registry of their own, and the file above is seen in one of them only. A name in
+    // the abstract socket namespace is the machine's, needs no rights to any file and is gone with its process (FR-MOUNT-ONE).
+    var machine = new Socket(AddressFamily.Unix, SocketType.Stream, ProtocolType.Unspecified);
+    try {
+      machine.Bind(new UnixDomainSocketEndPoint($"\0drivebender-mount-{poolId:D}"));
+      return new _MachineLock(held, machine);
+    } catch (SocketException e) {
+      machine.Dispose();
+      held.Dispose();
+      if (e.SocketErrorCode != SocketError.AddressAlreadyInUse)
+        DriveBender.Logger($"[Warning]Could not take the machine's mount lock: {e.Message}");
+      return null;
+    }
+  }
+
+  private sealed class _MachineLock(FileStream file, Socket name) : IDisposable {
+    public void Dispose() {
+      name.Dispose();
+      file.Dispose();
     }
   }
 
