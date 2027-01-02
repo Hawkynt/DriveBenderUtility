@@ -243,13 +243,14 @@ public class BootServiceEndToEndTests {
     this._PretendPkexec("shift\nexec sudo -n \"$@\"\n"); // without --disable-internal-agent
     using var daemon = ManagementDaemon.Start();
     var url = $"api/pool/boot?pool={this._id:D}";
+    _Until(() => this._Card(daemon) is { Installed: false }, "the card without a service", () => daemon.Log);
     daemon.GetJson(url).GetProperty("result").GetProperty("installed").GetBoolean().Should().BeFalse();
 
     var enabled = _Finished(daemon, daemon.PostJson(url, new { enabled = true }));
     enabled.GetProperty("ok").GetBoolean().Should().BeTrue(enabled.ToString());
     _Until(() => _IsMounted(this._target), "the mount", this._ServiceLog);
     daemon.GetJson(url).GetProperty("result").GetProperty("running").GetBoolean().Should().BeTrue();
-    _Until(() => this._Card(daemon).GetProperty("running").GetBoolean(), "the card that says so", () => this._Card(daemon).ToString());
+    _Until(() => this._Card(daemon) is { Running: true }, "the card that says so", () => daemon.GetJson("api/pools").ToString());
     this._UseAndCheckOwners("dashboard");
     foreach (var verb in (string[])["delete", "purge", "forget"])
       daemon.PostJson($"api/pool/{verb}?pool={this._id:D}").GetProperty("ok").GetBoolean().Should().BeFalse($"{verb} must not touch a pool the service has mounted");
@@ -267,8 +268,14 @@ public class BootServiceEndToEndTests {
     daemon.GetJson(url).GetProperty("result").GetProperty("installed").GetBoolean().Should().BeFalse();
   }
 
-  private JsonElement _Card(ManagementDaemon daemon)
-    => daemon.GetJson("api/pools").GetProperty("pools").EnumerateArray().Single(p => p.GetProperty("id").GetGuid() == this._id).GetProperty("boot");
+  /// <summary>What the card of the pool says; <see langword="null"/> while the first look at the disks or at systemd still runs.</summary>
+  private (bool Installed, bool Running)? _Card(ManagementDaemon daemon) {
+    foreach (var pool in daemon.GetJson("api/pools").GetProperty("pools").EnumerateArray())
+      if (pool.GetProperty("id").GetGuid() == this._id && pool.GetProperty("boot") is { ValueKind: JsonValueKind.Object } boot)
+        return (boot.GetProperty("installed").GetBoolean(), boot.GetProperty("running").GetBoolean());
+
+    return null;
+  }
 
   [Test]
   [Category("Exception")]

@@ -1321,7 +1321,7 @@ internal sealed class ServeCommand(
       : "saved — takes effect on the next mount";
   });
 
-  /// <summary>The boot service of a pool for its card: <see langword="null"/> where there cannot be one.</summary>
+  /// <summary>The boot service of a pool for its card: <see langword="null"/> where there cannot be one, and until systemd was asked for the first time.</summary>
   private object? _BootInShort(Guid poolId) {
     if (!BootService.IsSupported || !this._bootServices.TryRead(out var services))
       return null;
