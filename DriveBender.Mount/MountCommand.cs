@@ -52,11 +52,12 @@ internal static class MountCommand {
       foreach (var warning in health.Warnings)
         Console.WriteLine($"! {warning}");
 
+      var owner = SystemdFiles.Owner(options.Owner); // checked where the pool is mounted
       var members = health.OnlineMembers.Select(m => {
         var definition = pool.Manifest.FindMember(m.MemberId)!;
         IVolumeIO io = MemberSchemes.IsRemoteMember(definition)
           ? remoteResolver.OpenVolume(definition)
-          : new LocalVolumeIO(m.MemberId, m.Label ?? m.ResolvedPath, m.ResolvedPath, m.PhysicalVolumeId);
+          : new LocalVolumeIO(m.MemberId, m.Label ?? m.ResolvedPath, m.ResolvedPath, m.PhysicalVolumeId, owner);
         // measured so placement, read routing and the dashboard see real per-member latency
         return new EngineMember(new MeasuredVolumeIO(io), m.Role, m.ReserveBytes, m.MaxIops, m.MaxThroughput) {
           Limits = m.Limits,

@@ -270,6 +270,18 @@ public sealed class InstallSystemdOptions {
 
   [Option("owner", HelpText = "The user whose files the pool shows, as <uid>:<gid>; whoever called sudo without it.")]
   public string? Owner { get; set; }
+
+  [Option("enable", HelpText = "Mount the pool at every boot from now on.")]
+  public bool Enable { get; set; }
+
+  [Option("now", HelpText = "With --enable: mount it now as well.")]
+  public bool Now { get; set; }
+}
+
+[Verb("uninstall-systemd", HelpText = "Stop a pool's boot service on Linux and remove it; the pool and its files stay.")]
+public sealed class UninstallSystemdOptions {
+  [Option("manifest", Required = true, HelpText = "Manifest path or pool id/name.")]
+  public string Manifest { get; set; } = "";
 }
 
 [Verb("register-shell", HelpText = "Register the right-click \"mount\" action for *.dbpool.json manifests (Windows, FR-MOUNT-WIN-GUI).")]

@@ -44,7 +44,7 @@ internal static class Program {
       typeof(PoolTrashListOptions), typeof(PoolTrashRestoreOptions), typeof(PoolTrashPurgeOptions),
       typeof(PoolSnapshotTakeOptions), typeof(PoolSnapshotListOptions), typeof(PoolSnapshotDeleteOptions), typeof(PoolSnapshotRestoreOptions),
       typeof(CredentialSetOptions), typeof(CredentialRemoveOptions), typeof(CredentialLoginOptions),
-      typeof(InstallServiceOptions), typeof(UninstallServiceOptions), typeof(InstallSystemdOptions), typeof(RegisterShellOptions),
+      typeof(InstallServiceOptions), typeof(UninstallServiceOptions), typeof(InstallSystemdOptions), typeof(UninstallSystemdOptions), typeof(RegisterShellOptions),
       typeof(ServeOptions),
       typeof(MountOptions), typeof(UnmountOptions), typeof(StatusOptions), typeof(ListOptions),
     };
@@ -75,7 +75,8 @@ internal static class Program {
         CredentialLoginOptions o => _CredentialLogin(credentialStore, o),
         InstallServiceOptions o => ServiceInstaller.InstallWindowsService(o.Manifest, o.Target),
         UninstallServiceOptions o => ServiceInstaller.UninstallWindowsService(o.Manifest),
-        InstallSystemdOptions o => ServiceInstaller.InstallSystemd(o.Manifest, o.Owner, host, store, provider),
+        InstallSystemdOptions o => ServiceInstaller.InstallSystemd(o, host, store, provider),
+        UninstallSystemdOptions o => ServiceInstaller.UninstallSystemd(o.Manifest, host, store, provider),
         RegisterShellOptions => ServiceInstaller.RegisterShellAssociation(),
         ServeOptions o => _Serve(host, lifecycle, remoteResolver, credentialStore, mountRegistry, o),
         MountOptions o => MountCommand.Run(host, store, provider, remoteResolver, mountRegistry, o),

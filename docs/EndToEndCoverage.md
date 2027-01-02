@@ -7,9 +7,9 @@ real filesystem driver and a real browser.
 `.trx` results of the Windows and Linux CI jobs. Do not edit it by hand — a hand-kept matrix
 drifts the moment a test is added or starts failing, and then quietly misleads.
 
-Generated from run: [53169673090](https://github.com/Hawkynt/DriveBenderUtility/actions/runs/53169673090).
+Generated from run: [53234902652](https://github.com/Hawkynt/DriveBenderUtility/actions/runs/53234902652).
 
-269 scenarios — 248 passing on at least one target, 0 failing.
+275 scenarios — 254 passing on at least one target, 0 failing.
 
 | Area | Scenario | What it covers | Windows | Linux |
 | --- | --- | --- | :---: | :---: |
@@ -30,6 +30,12 @@ Generated from run: [53169673090](https://github.com/Hawkynt/DriveBenderUtility/
 | BitRot | `BitRot_GivenTheBaselineWasTakenWhileMounted_ThenRotIsStillRepaired` | A deep health check run while the pool is MOUNTED still leaves a usable baseline, so later rot is repairable. | pass | pass |
 | BitRot | `BitRot_WhenTheDeepHealthCheckRepairs_ThenBothCopiesAreIntactAgain` | A deep health check with --fix repairs the damaged copy from the intact one. | pass | pass |
 | BitRot | `BitRot_WhenTheDeepHealthCheckRuns_ThenTheDamageIsReported` | A deep health check finds silent damage that a shallow one cannot, and reports it. | pass | pass |
+| BootService | `BootService_GivenAnOpenFile_WhenStopped_ThenWhatWasWrittenIsOnTheDisksAndTheMountIsGone` | A service that is stopped, as at every shutdown, writes what it still holds and unmounts, also with a file open. | skipped | pass |
+| BootService | `BootService_GivenAUsersPool_ThenItIsUsedByThatUserAndRemovedWithoutATrace` | A user's pool mounted by the boot service is that user's on the disks too, cannot be mounted twice, and the service leaves nothing behind. | skipped | pass |
+| BootService | `Dashboard_GivenNoRights_ThenItShowsTheCommandAndTheCommandWorks` | Where nobody gives the rights, the dashboard shows the command that does the same, and that command works. | skipped | pass |
+| BootService | `Dashboard_GivenTheRights_ThenItSetsUpTheServiceShowsItAndRemovesIt` | The dashboard of a normal user sets up the boot service with the administrator's rights, shows that it runs, and removes it again. | skipped | pass |
+| BootService | `Fstab_GivenAPoolWithoutItsDisks_ThenMountFailsAtOnceWithTheReason` | A pool that cannot mount makes mount fail with the reason, without waiting for its limit. | skipped | pass |
+| BootService | `Fstab_GivenThePrintedLine_ThenMountAllMountsAndUmountEndsIt` | The line install-systemd prints, put into /etc/fstab, mounts the pool with mount -a; umount ends the process and the files are on the disks. | skipped | pass |
 | Boundary | `Create_GivenManyThreadsRaceForOnePath_ThenExactlyOneFileExistsAndItIsWhole` | Many threads creating the same new path at once: one wins, no exception escapes unexplained, and the file is whole. | pass | pass |
 | Boundary | `Names_GivenLongPathsAndAwkwardNames_ThenTheyRemainAddressableAfterARemount` | A deep tree with long paths and awkward but legal names survives a remount with its content addressable. | pass | pass |
 | Boundary | `Names_GivenTwoPathsDifferingOnlyInCase_ThenNoContentIsLost` | Two names differing only in case: on Windows they are one file, on Linux two, and in neither case does content go missing. | pass | pass |

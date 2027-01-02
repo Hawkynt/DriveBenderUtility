@@ -10,7 +10,8 @@ namespace DivisonM.Vfs;
 /// positional (offset-based) reads/writes: no per-chunk file opens, and any number of
 /// threads can hit the same file concurrently without seek-state races (NFR-THROUGHPUT).
 /// </summary>
-public sealed class LocalVolumeIO(Guid memberId, string displayName, string rootPath, string physicalVolumeId) : IVolumeIO {
+/// <param name="owner">Who gets the files and folders written here (FR-MOUNT-OWNER); whoever runs the process without one.</param>
+public sealed class LocalVolumeIO(Guid memberId, string displayName, string rootPath, string physicalVolumeId, (uint Uid, uint Gid)? owner = null) : IVolumeIO {
 
   #region pooled positional I/O
 
@@ -43,7 +44,7 @@ public sealed class LocalVolumeIO(Guid memberId, string displayName, string root
   /// the previous per-call streams). Idle handles retire after a short TTL so directory
   /// metadata (sizes) stays fresh for outside observers.
   /// </summary>
-  private sealed class HandlePool {
+  private sealed class HandlePool(MemberOwner? owner) {
     private const int _CAPACITY = 64;
     private const long _IDLE_TTL_MS = 3000;
 
@@ -73,6 +74,8 @@ public sealed class LocalVolumeIO(Guid memberId, string displayName, string root
         writable ? FileAccess.ReadWrite : FileAccess.Read,
         FileShare.ReadWrite | FileShare.Delete,
         writable ? FileOptions.WriteThrough : FileOptions.None);
+      if (writable)
+        owner?.Give(handle);
       var fresh = new HandleLease(handle);
       fresh.AddRef(); // the caller's reference
 
@@ -202,7 +205,8 @@ public sealed class LocalVolumeIO(Guid memberId, string displayName, string root
     }
   }
 
-  private readonly HandlePool _pool = new();
+  private readonly MemberOwner? _owner = owner is { } user ? new(System.IO.Path.GetFullPath(rootPath), user) : null;
+  private readonly HandlePool _pool = new(owner is { } user ? new(System.IO.Path.GetFullPath(rootPath), user) : null);
 
   #endregion
 
@@ -471,10 +475,18 @@ public sealed class LocalVolumeIO(Guid memberId, string displayName, string root
       throw this._Offline();
     }
 
+    var missing = new List<string>();
+    if (this._owner != null)
+      for (var level = folder; level.Length > this._rootPath.Length && !Directory.Exists(level); level = System.IO.Path.GetDirectoryName(level)!)
+        missing.Add(level);
+
     if (durably)
       this._EnsureFolderDurably(folder);
     else
       Directory.CreateDirectory(folder);
+
+    foreach (var level in missing)
+      this._owner!.Give(level);
   }
 
   private bool? _caseSensitive;
@@ -565,7 +577,11 @@ public sealed class LocalVolumeIO(Guid memberId, string displayName, string root
     return this._Guard(() => {
       var target = this._Resolve(targetRelative, targetShadow);
       this._CreateFolder(Path.GetDirectoryName(target)!);
-      return SpaceNative.TryClone(this._Resolve(sourceRelative, sourceShadow), target);
+      if (!SpaceNative.TryClone(this._Resolve(sourceRelative, sourceShadow), target))
+        return false;
+
+      this._owner?.Give(target);
+      return true;
     });
   }
 

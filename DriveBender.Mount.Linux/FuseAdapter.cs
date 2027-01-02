@@ -454,6 +454,9 @@ public static class LinuxFuseMountHost {
   /// <summary>How often the stop watcher looks for an unmount request; a file-exists check, so it can be brisk.</summary>
   private static readonly TimeSpan _STOP_POLL = TimeSpan.FromMilliseconds(250);
 
+  /// <summary>How long a pool that is told to end waits for open files to be closed; systemd kills it after 90 s.</summary>
+  private static readonly TimeSpan _OPEN_FILES_PATIENCE = TimeSpan.FromSeconds(5);
+
   public static int Run(PoolFileSystem fs, string target, bool readOnly, Action? onMounted = null, Func<bool>? stopRequested = null, Action? onUnmounted = null, Action? onTick = null, (uint Uid, uint Gid)? owner = null) {
     // whose files the pool shows: who mounts it, or the user root mounts it for
     FuseAdapter.NativeUid = owner?.Uid ?? _GetId("-u");
@@ -534,6 +537,50 @@ public static class LinuxFuseMountHost {
       Unmount(target);
     };
 
+    // SIGTERM is how systemd stops a service and how a shutdown ends everything else. Left to the runtime it ends the
+    // process at once: what was not yet written is lost, and the target stays behind as a dead mount.
+    var ending = new Lock();
+    var ended = false;
+    void End() {
+      lock (ending) { // whoever comes second waits for the first, as the process ends right after
+        if (ended)
+          return;
+
+        ended = true;
+
+        // Housekeeping only, and bounded: a throttled member must not be able to hold the unmount
+        // open. What is left behind is journalled and resumes on the next mount.
+        if (!scheduler.Quiesce(BackgroundScheduler.UnmountBudget, fs.AbortBackgroundWork))
+          DriveBender.Logger(
+            $"[Warning]Unmounting with background work still pending after {BackgroundScheduler.UnmountBudget.TotalSeconds:F0}s "
+            + "(a member's rate limit, or a slow disk) — it is journalled and resumes on the next mount.");
+        fs.Unmount(); // clean unmount flushes everything (FR-CLEAN-UNMOUNT)
+        onUnmounted?.Invoke();
+      }
+    }
+
+    using var returned = new ManualResetEventSlim();
+    var terminating = 0;
+    using var termination = System.Runtime.InteropServices.PosixSignalRegistration.Create(System.Runtime.InteropServices.PosixSignal.SIGTERM, context => {
+      context.Cancel = true;
+      if (Interlocked.Exchange(ref terminating, 1) != 0)
+        return;
+
+      new Thread(() => {
+        fs.AbortBackgroundWork();
+        Unmount(target);
+        if (_IsMounted(target))
+          _Detach(target); // somebody has a file open, and no one waits for them at a shutdown
+        if (returned.Wait(_OPEN_FILES_PATIENCE))
+          return; // libfuse is back, and the usual way out does the rest
+
+        // the session lasts until the last of those files is closed: write what there is and go
+        DriveBender.Logger("[Warning]Stopping while files of the pool are still open.");
+        End();
+        Environment.Exit(0);
+      }) { IsBackground = true, Name = "terminate" }.Start();
+    });
+
     var options = "fsname=drivebender,subtype=drivebender,default_permissions" + (readOnly ? ",ro" : "")
       // FUSE shows a mount to nobody but who made it. A pool root mounts at boot is for the users of the machine, and the
       // kernel holds them to owner and mode (default_permissions); for others fusermount3 wants user_allow_other.
@@ -562,14 +609,8 @@ public static class LinuxFuseMountHost {
         }
       }
     } finally {
-      // Housekeeping only, and bounded: a throttled member must not be able to hold the unmount
-      // open. What is left behind is journalled and resumes on the next mount.
-      if (!scheduler.Quiesce(BackgroundScheduler.UnmountBudget, fs.AbortBackgroundWork))
-        DriveBender.Logger(
-          $"[Warning]Unmounting with background work still pending after {BackgroundScheduler.UnmountBudget.TotalSeconds:F0}s "
-          + "(a member's rate limit, or a slow disk) — it is journalled and resumes on the next mount.");
-      fs.Unmount(); // clean unmount flushes everything (FR-CLEAN-UNMOUNT)
-      onUnmounted?.Invoke();
+      returned.Set();
+      End();
     }
 
     return 0;
@@ -580,7 +621,7 @@ public static class LinuxFuseMountHost {
     try {
       foreach (var line in File.ReadLines("/proc/mounts")) {
         var parts = line.Split(' ');
-        if (parts.Length >= 2 && parts[1].TrimEnd('/') == want)
+        if (parts.Length >= 2 && _Unescape(parts[1]).TrimEnd('/') == want)
           return true;
       }
     } catch (IOException) {
@@ -588,6 +629,10 @@ public static class LinuxFuseMountHost {
 
     return false;
   }
+
+  /// <summary>The kernel writes blanks, tabs, line ends and backslashes of a path as octal numbers.</summary>
+  private static string _Unescape(string path)
+    => path.Replace(@"\040", " ").Replace(@"\011", "\t").Replace(@"\012", "\n").Replace(@"\134", @"\");
 
   /// <summary>True if something is currently mounted at the target (any filesystem).</summary>
   public static bool IsMountpoint(string target) => OperatingSystem.IsLinux() && _IsMounted(target);
@@ -610,11 +655,16 @@ public static class LinuxFuseMountHost {
       return false; // accessible → not stale, leave it alone
     } catch {
       DriveBender.Logger($"[Warning]stale mount detected at '{target}' — detaching it before remounting");
-      try { System.Diagnostics.Process.Start("fusermount3", ["-uz", target])?.WaitForExit(3000); } catch { }
-      if (_IsMounted(target))
-        try { System.Diagnostics.Process.Start("umount", ["-l", target])?.WaitForExit(3000); } catch { }
+      _Detach(target);
       return !_IsMounted(target);
     }
+  }
+
+  /// <summary>Takes a mount out of the folder tree though it is in use; the kernel ends it with its last open file.</summary>
+  private static void _Detach(string target) {
+    try { System.Diagnostics.Process.Start("fusermount3", ["-uz", target])?.WaitForExit(3000); } catch { }
+    if (_IsMounted(target))
+      try { System.Diagnostics.Process.Start("umount", ["-l", target])?.WaitForExit(3000); } catch { }
   }
 
   public static void Unmount(string target) {

@@ -60,6 +60,51 @@ public class SystemdFilesTests {
   }
 
   [Test]
+  [Category("HappyPath")]
+  public void Instance_GivenNewerSettingsElsewhere_ThenTheServiceGetsThem() {
+    var file = Path.Combine(Path.GetTempPath(), "media.json");
+    this._host.WriteAllTextAtomic(file, ManifestSerializer.Write(this._manifest));
+    this._Instance(file);
+    this._host.WriteAllTextAtomic(file, ManifestSerializer.Write(this._manifest with { Name = "Renamed", Version = this._manifest.Version + 1 }));
+
+    this._Instance(file);
+
+    ManifestSerializer.Parse(this._host.ReadAllText(this._store.RegistryPathFor(_poolId))).Name.Should().Be("Renamed");
+  }
+
+  [Test]
+  [Category("EdgeCase")]
+  public void Instance_GivenOlderSettingsElsewhere_ThenTheServiceKeepsItsOwn() {
+    this._store.Save(this._manifest with { Name = "Newer", Version = 7 });
+    var file = Path.Combine(Path.GetTempPath(), "media.json");
+    this._host.WriteAllTextAtomic(file, ManifestSerializer.Write(this._manifest));
+
+    this._Instance(file);
+
+    ManifestSerializer.Parse(this._host.ReadAllText(this._store.RegistryPathFor(_poolId))).Name.Should().Be("Newer");
+  }
+
+  [TestCase("My Pool")]
+  [TestCase("B1F20000-0000-0000-0000-00000000000A")]
+  [Category("HappyPath")]
+  public void InstalledInstance_GivenThePool_ThenItIsFoundAndNothingIsRegistered(string manifest) {
+    this._store.Save(this._manifest);
+
+    SystemdFiles.InstalledInstance(manifest, this._host, this._store, this._provider, name => name == _poolId.ToString("D")).Should().Be(_poolId.ToString("D"));
+  }
+
+  [Test]
+  [Category("EdgeCase")]
+  public void InstalledInstance_GivenADeletedPool_ThenItsServiceIsStillFound()
+    => SystemdFiles.InstalledInstance(_poolId.ToString(), this._host, this._store, this._provider, _ => true).Should().Be(_poolId.ToString("D"));
+
+  [TestCase("../../evil")]
+  [TestCase("My Pool")]
+  [Category("Exception")]
+  public void InstalledInstance_GivenNoService_ThenThereIsNone(string manifest)
+    => SystemdFiles.InstalledInstance(manifest, this._host, this._store, this._provider, name => name.Contains("evil")).Should().BeNull();
+
+  [Test]
   [Category("Exception")]
   public void Instance_GivenNoSuchPool_ThenThereIsNone() => this._Instance("Nothing").Should().BeNull();
 
