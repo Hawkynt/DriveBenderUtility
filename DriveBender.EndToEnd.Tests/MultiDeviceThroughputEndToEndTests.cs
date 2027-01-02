@@ -28,8 +28,11 @@ public class MultiDeviceThroughputEndToEndTests {
   /// <summary>Large enough that the transfer, not the setup, is what is being timed.</summary>
   private const int _TRANSFER = 384 * 1024 * 1024;
 
+  /// <summary>What the scenario writes that asks where files go and not how fast; fits the volumes the suite makes.</summary>
+  private const int _SPREAD = 32 * 1024 * 1024;
+
   /// <summary>Two devices, fastest first — or an ignored scenario, on a machine that has one.</summary>
-  private static (StorageDevice first, StorageDevice second) _RequireTwoDevices() {
+  private static (StorageDevice first, StorageDevice second) _RequireTwoDevices(int transfer) {
     var devices = StorageDevices.Fastest;
     if (devices.Count < 2)
       Assert.Ignore(
@@ -37,7 +40,7 @@ public class MultiDeviceThroughputEndToEndTests {
         + "Set DBE2E_DEVICES to writable directories on two of them, separated by the path separator.");
 
     var (first, second) = (devices[0], devices[1]);
-    var room = _TRANSFER * 3L;
+    var room = transfer * 3L;
     if (StorageDevices.FreeBytesOf(first.Path) < room || StorageDevices.FreeBytesOf(second.Path) < room)
       Assert.Ignore($"{first} and {second} do not both have {room / (1024 * 1024)} MiB free.");
 
@@ -83,9 +86,9 @@ public class MultiDeviceThroughputEndToEndTests {
   [Explicit("Benchmark: both arrangements land near the engine's own read ceiling, so the difference "
             + "between them is smaller than this host's run-to-run variation. Run it deliberately on "
             + "a quiet machine and read the printed numbers; it cannot police a ratio in the battery.")]
-  [Description("Prices a mirror spread across two independent devices against the same mirror stacked on one.")]
+  [Description("Prices a mirror spread across two independent devices against the same mirror stacked on one. By hand: the difference is smaller than what a shared machine varies by from run to run.")]
   public void Scatter_GivenAMirrorAcrossTwoDevices_ThenItReadsFasterThanTheSameMirrorOnOne() {
-    var (first, second) = _RequireTwoDevices();
+    var (first, second) = _RequireTwoDevices(_TRANSFER);
     if (!PageCache.CanDrop)
       Assert.Ignore("Without evicting the host page cache this would compare RAM against RAM.");
 
@@ -134,15 +137,15 @@ public class MultiDeviceThroughputEndToEndTests {
   [Category("Performance")]
   [Description("A tier built from two independent devices spreads a write burst across both of them, which is the precondition for combining their throughput at all.")]
   public void Scatter_GivenATierOnTwoDevices_ThenTheBurstIsSpreadAcrossBoth() {
-    var (first, second) = _RequireTwoDevices();
-    var content = _Payload(_TRANSFER, 811);
+    var (first, second) = _RequireTwoDevices(_SPREAD);
+    var content = _Payload(_SPREAD, 811);
 
     // unduplicated, two members: each file goes to ONE of them, so the tier's capacity to absorb is
     // the two devices working at once rather than either taking turns
     using var pool = MountedPool.Create(members: 2, storageDevices: [first.Path, second.Path]);
 
     const int files = 8;
-    var chunk = _TRANSFER / files;
+    var chunk = _SPREAD / files;
     var stopwatch = Stopwatch.StartNew();
     Parallel.For(0, files, file => {
       var payload = new byte[chunk];
@@ -151,7 +154,7 @@ public class MultiDeviceThroughputEndToEndTests {
     });
 
     stopwatch.Stop();
-    var rate = _TRANSFER / stopwatch.Elapsed.TotalSeconds;
+    var rate = _SPREAD / stopwatch.Elapsed.TotalSeconds;
 
     // Where the files LANDED, which is the claim underneath the rate and the only part of it that a
     // loaded machine cannot distort. Combining two devices' throughput presupposes that both of them
@@ -163,7 +166,7 @@ public class MultiDeviceThroughputEndToEndTests {
         .Count(file => File.Exists(Path.Combine(pool.MemberPaths[member], $"tier{file}.bin"))))
       .ToArray();
 
-    var evidence = $"{_TRANSFER / (1024 * 1024)} MiB across {files} files in {stopwatch.Elapsed.TotalSeconds:F2}s "
+    var evidence = $"{_SPREAD / (1024 * 1024)} MiB across {files} files in {stopwatch.Elapsed.TotalSeconds:F2}s "
                    + $"({rate / (1024 * 1024):F0} MiB/s) over {first} and {second}; "
                    + $"files per member: {string.Join(" / ", perMember)}."
                    + $"{Environment.NewLine}{pool.MountLog}";

@@ -23,6 +23,20 @@ public enum PoolFsError {
 /// <summary>Engine-level exception carrying the platform-neutral error code (FR-ERRNO).</summary>
 public class PoolFsException(PoolFsError error, string message, Exception? inner = null) : IOException(message, inner) {
   public PoolFsError Error { get; } = error;
+
+  /// <summary>
+  /// Writes down why the pool could not do what was asked; every adapter calls it before it answers the system.
+  ///
+  /// The application gets a code only, and most of them say no more than "it did not work", so a reason that is not
+  /// logged is gone: reads were failing while the log showed a healthy pool. The routine outcomes (a missing file, an
+  /// existing one, a folder that is not empty) are answers and not faults, and stay silent.
+  /// </summary>
+  public void LogFault() {
+    if (this.Error is not (PoolFsError.NotFound or PoolFsError.Exists or PoolFsError.NotEmpty
+        or PoolFsError.AccessDenied or PoolFsError.IsADirectory or PoolFsError.NotADirectory
+        or PoolFsError.InvalidArgument or PoolFsError.NotSupported))
+      DriveBender.Logger($"[Warning]{this.Error} surfaced to the application: {this.Message}");
+  }
 }
 
 /// <summary>Metadata of one physical file as seen by an <see cref="IVolumeIO"/> backend.</summary>

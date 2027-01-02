@@ -56,7 +56,7 @@ public sealed record StorageKind(string Name, string? Path, int MaxIops, long Ma
   public static IReadOnlyList<StorageKind> RealDevices {
     get {
       var kinds = new List<StorageKind> { Ram with { Name = "temp directory" } };
-      foreach (var device in StorageDevices.Fastest)
+      foreach (var device in StorageDevices.Found.Reverse()) // not the made ones: their path is new in every run
         // The path, and NOTHING MEASURED. A parameterised scenario's name becomes its identity —
         // it is what the generated coverage matrix lists and what any history is keyed on — so a
         // measured rate in it renames the case on every run. That is not cosmetic: CI regenerates

@@ -35,26 +35,9 @@ public sealed class FuseAdapter(IPoolFileSystem pool) : IFuseOperations {
     return PosixResult.EIO;
   }
 
-  /// <summary>
-  /// Maps an engine error onto an errno, and LOGS the ones that are not part of normal operation.
-  ///
-  /// Everything below has a specific errno except the fallback, and the fallback is EIO — "the
-  /// filesystem could not do this and cannot tell you why". An application sees only that number,
-  /// so if the pool does not write down what it actually was, the reason is gone: the mount log
-  /// showed a healthy pool while reads were failing. The routine outcomes (a missing file, an
-  /// existing one, a non-empty directory) stay silent, because they are answers rather than faults.
-  /// </summary>
+  /// <summary>Maps an engine error onto an errno; the reason goes into the log, as the application sees a number only.</summary>
   private static PosixResult _Translate(PoolFsException e) {
-    // The routine outcomes are ANSWERS, not faults: a missing file, one that already exists, a
-    // directory that is not empty. Everything else means the pool could not do what was asked, and
-    // most of those collapse into EIO — a number that tells the application nothing at all. If the
-    // pool does not write down what it actually was, the reason is gone: reads were failing here
-    // while the mount log showed a perfectly healthy pool, and finding out why took a debugger.
-    if (e.Error is not (PoolFsError.NotFound or PoolFsError.Exists or PoolFsError.NotEmpty
-        or PoolFsError.AccessDenied or PoolFsError.IsADirectory or PoolFsError.NotADirectory
-        or PoolFsError.InvalidArgument or PoolFsError.NotSupported))
-      DriveBender.Logger($"[Warning]{e.Error} surfaced to the application: {e.Message}");
-
+    e.LogFault();
     return _Map(e);
   }
 

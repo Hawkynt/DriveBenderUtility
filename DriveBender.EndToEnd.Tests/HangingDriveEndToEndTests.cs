@@ -10,7 +10,7 @@ namespace DivisonM.EndToEnd.Tests;
 /// A drive that stops answering, as the dashboard meets it (NFR-UI-STEADY, NFR-UI-APPLY).
 ///
 /// The hung drive is real: a mounted pool whose process is stopped, so every call on its mount point
-/// blocks in the kernel, like a share whose server went away. Another pool has a member on it.
+/// blocks, like a share whose server went away. Another pool has a member on it.
 /// </summary>
 [TestFixture]
 [Category("EndToEnd")]
@@ -32,20 +32,17 @@ public class HangingDriveEndToEndTests {
 
   [SetUp]
   public void MountAPoolAndPutAMemberOnIt() {
-    if (!OperatingSystem.IsLinux())
-      Assert.Ignore("stopping a process with SIGSTOP, so that its mount hangs, exists on Linux only");
-
     DriverPrerequisite.RequireAvailable();
     this._root = Path.Combine(Path.GetTempPath(), "dbe2e-hang-" + this._suffix);
-    string[] folders = ["h0", "h1", "n1", "mnt"];
+    string[] folders = ["h0", "h1", "n1"];
     foreach (var folder in folders)
       Directory.CreateDirectory(Path.Combine(this._root, folder));
 
-    this._mount = Path.Combine(this._root, "mnt");
+    (_, this._mount, _) = MountedPool.ChooseMountTarget(this._root);
     DbMount.RunExpectingSuccess(_CLI, "pool-create", "-n", this._Hung, "-m", Path.Combine(this._root, "h0"), "-m", Path.Combine(this._root, "h1"));
     this._mounting = DbMount.Start(["mount", "--manifest", this._Hung, "--target", this._mount, "--foreground"], out var stdout, out var stderr);
     var watch = Stopwatch.StartNew();
-    while (!File.ReadAllText("/proc/mounts").Contains(this._mount, StringComparison.Ordinal)) {
+    while (!MountedPool.IsMounted(this._mount) || !DbMount.IsMountRegistered(this._Hung)) {
       if (this._mounting.HasExited || watch.Elapsed > TimeSpan.FromSeconds(60))
         Assert.Fail($"the pool did not mount:{Environment.NewLine}{DbMount.Snapshot(stdout)}{Environment.NewLine}{DbMount.Snapshot(stderr)}");
 
@@ -61,7 +58,7 @@ public class HangingDriveEndToEndTests {
   [TearDown]
   public void Tidy() {
     if (this._mounting is { HasExited: false }) {
-      this._Signal("CONT"); // first, or nothing below can look at the mount
+      ProcessPause.Resume(this._mounting!); // first, or nothing below can look at the mount
       DbMount.Run(_CLI, "unmount", this._mount);
       this._mounting.WaitForExit(20_000);
     }
@@ -82,12 +79,6 @@ public class HangingDriveEndToEndTests {
     } catch (Exception) {
       // best effort
     }
-  }
-
-  private void _Signal(string name) {
-    using var kill = Process.Start("kill", [$"-{name}", this._mounting!.Id.ToString()]);
-    kill.WaitForExit();
-    kill.ExitCode.Should().Be(0);
   }
 
   private JsonElement _Frame() => this._daemon!.GetJson("api/pools");
@@ -118,7 +109,7 @@ public class HangingDriveEndToEndTests {
     this._FrameWhere(f => _Members(_Pool(f, this._Nested)) is { Length: 2 } m && m.All(x => x.GetProperty("online").GetBoolean() && x.GetProperty("bytesTotal").GetInt64() > 0)
                           && _Pool(f, this._Hung).GetProperty("metrics").ValueKind == JsonValueKind.Object, "both pools must be up first");
     using var stream = this._daemon!.WatchStream();
-    this._Signal("STOP");
+    ProcessPause.Pause(this._mounting!);
 
     var stamps = new HashSet<string>();
     for (var i = 0; i < 16; ++i) {
@@ -145,7 +136,7 @@ public class HangingDriveEndToEndTests {
     watch.Elapsed.Should().BeLessThan(TimeSpan.FromSeconds(10), "a save does not wait for a drive that is known to be silent");
     this._FrameWhere(f => _Pool(f, this._Nested).GetProperty("duplication").GetInt32() == 2, "the saved value must show although the drive hangs");
 
-    this._Signal("CONT");
+    ProcessPause.Resume(this._mounting!);
     this._FrameWhere(f => _Members(_Pool(f, this._Nested)).All(m => m.GetProperty("online").GetBoolean()), "the member must be back once its drive answers");
     stream.Drops.Should().Be(0, $"the live connection stays up throughout; last error: {stream.LastError}");
   }

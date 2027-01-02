@@ -17,7 +17,13 @@ public sealed class DokanAdapter(IPoolFileSystem pool, string volumeLabel) : IDo
 
   private static string _ToPoolPath(string fileName) => fileName.Replace('\\', '/').Trim('/');
 
-  private static NtStatus _Translate(PoolFsException e) => e.Error switch {
+  /// <summary>Maps an engine error onto an NTSTATUS; the reason goes into the log, as the application sees a code only.</summary>
+  private static NtStatus _Translate(PoolFsException e) {
+    e.LogFault();
+    return _Map(e);
+  }
+
+  private static NtStatus _Map(PoolFsException e) => e.Error switch {
     PoolFsError.NotFound => DokanResult.FileNotFound,
     PoolFsError.AccessDenied => DokanResult.AccessDenied,
     PoolFsError.Exists => DokanResult.AlreadyExists,

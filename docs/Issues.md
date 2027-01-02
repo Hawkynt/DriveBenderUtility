@@ -3014,6 +3014,37 @@ made a member slow for the second a measurement counts, longer than the whole te
 put into one flush reproduced it (2 / 18). Operations are timed on the clock that was passed in, and the
 test uses one that stands still. How a pool in use places files has not changed.
 
+### Resolved: 47 end-to-end scenarios ran on one system only, or on none (#145)
+
+- Free space and size of a pool were not checked on Linux because `DriveInfo` was said to report the disk behind a
+  FUSE mount. It reports the pool; the four scenarios run there now. The disk behind it may book what was written
+  late (btrfs), so the cost of a second copy is asked for after a `sync`.
+- Members that fail or refuse writes existed on Linux only, by permission bits. On Windows an access rule does it.
+  `SuiteRulesTests` checks the fault itself, without a pool.
+- The hanging drive is a stopped mount process on both systems now, and a fast tier takes files however full the
+  disk of the CI machine is.
+- Scenarios that need a second disk get two small volumes the suite mounts itself, in CI or with `DBE2E_VOLUMES=1`.
+- What is left says why in its description (`Only on …`, `By hand: …`), and `SuiteRulesTests` fails without it.
+
+### Resolved (found by CI on Windows): the log did not say why the pool refused an operation
+
+On Linux every error that is not an ordinary answer goes into the log with its reason. The adapters for WinFsp and
+Dokan only translated it: with too few copies reachable a user saw "The device is not ready", and the log did not
+say that `minCopiesBeforeAck` was the reason. All three adapters use `PoolFsException.LogFault` now.
+
+### Resolved (found by CI on Windows): a storage made read-only for a test still let files be renamed
+
+Git Bash, which starts the suite there, switches on `SeBackupPrivilege` and `SeRestorePrivilege`, and all it starts
+inherits them. They pass every access rule when a file is listed, renamed or deleted, not when it is read or
+written. The suite gives them up before the first test, for the mount processes too.
+
+### Open: on Linux no end-to-end scenario has a member that stays present and fails
+
+Without root only the member's folder can be closed. Its marker cannot be seen then either, and the pool takes the
+member for unplugged within a second. Closing the files instead changes the mode the pool shows for them, so the
+kernel refuses the user before the pool is asked. On Windows the member stays present. On Linux it would take a
+device that returns errors (`dm-error`), as root.
+
 ### Resolved: a file restored with its old time was accepted as edited on every scrub
 When a file was replaced behind the pool's back by a version with an older time (a restored backup, `cp -p`),
 the scrub accepted it, but the new checksum never reached the disk: saving merges with the file there, and the

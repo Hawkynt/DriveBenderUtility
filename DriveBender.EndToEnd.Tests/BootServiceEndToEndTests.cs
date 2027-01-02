@@ -17,6 +17,7 @@ namespace DivisonM.EndToEnd.Tests;
 [Category("EndToEnd")]
 [Category("Driver")]
 [NonParallelizable]
+[Platform("Linux")]
 public class BootServiceEndToEndTests {
 
   private const string _MACHINE_CONFIG = "/etc/drivebenderutility";
@@ -32,8 +33,8 @@ public class BootServiceEndToEndTests {
   [SetUp]
   public void SetUp() {
     this._root = "";
-    if (!OperatingSystem.IsLinux() || !Directory.Exists("/run/systemd/system"))
-      Assert.Ignore("needs Linux with systemd");
+    if (!Directory.Exists("/run/systemd/system"))
+      Assert.Ignore("needs systemd");
     if (Environment.GetEnvironmentVariable("GITHUB_ACTIONS") != "true" && Environment.GetEnvironmentVariable("DBE2E_BOOT_SERVICE") != "1")
       Assert.Ignore("changes /etc; set DBE2E_BOOT_SERVICE=1 on a machine that is there for it");
     if (!_Run("sudo", "-n", "true").Succeeded)
@@ -125,7 +126,7 @@ public class BootServiceEndToEndTests {
 
   [Test]
   [Category("HappyPath")]
-  [Description("A user's pool mounted by the boot service is that user's on the disks too, cannot be mounted twice, and the service leaves nothing behind.")]
+  [Description("A user's pool mounted by the boot service is that user's on the disks too, cannot be mounted twice, and the service leaves nothing behind. Only on Linux: the service is a systemd unit, which Windows does not have.")]
   public void BootService_GivenAUsersPool_ThenItIsUsedByThatUserAndRemovedWithoutATrace() {
     var install = _Sudo(DbMount.Executable, "install-systemd", "--manifest", this._manifest, "--owner", this._user, "--enable", "--now");
     install.Succeeded.Should().BeTrue(install.Output);
@@ -152,7 +153,7 @@ public class BootServiceEndToEndTests {
 
   [Test]
   [Category("EdgeCase")]
-  [Description("A service that is stopped, as at every shutdown, writes what it still holds and unmounts, also with a file open.")]
+  [Description("A service that is stopped, as at every shutdown, writes what it still holds and unmounts, also with a file open. Only on Linux: the service is a systemd unit, which Windows does not have.")]
   public void BootService_GivenAnOpenFile_WhenStopped_ThenWhatWasWrittenIsOnTheDisksAndTheMountIsGone() {
     _Sudo(DbMount.Executable, "install-systemd", "--manifest", this._manifest, "--owner", this._user, "--enable", "--now").Succeeded.Should().BeTrue();
     _Until(() => _IsMounted(this._target), "the mount", this._ServiceLog);
@@ -181,7 +182,7 @@ public class BootServiceEndToEndTests {
 
   [Test]
   [Category("HappyPath")]
-  [Description("The line install-systemd prints, put into /etc/fstab, mounts the pool with mount -a; umount ends the process and the files are on the disks.")]
+  [Description("The line install-systemd prints, put into /etc/fstab, mounts the pool with mount -a; umount ends the process and the files are on the disks. Only on Linux: Windows has no /etc/fstab.")]
   public void Fstab_GivenThePrintedLine_ThenMountAllMountsAndUmountEndsIt() {
     var install = _Sudo(DbMount.Executable, "install-systemd", "--manifest", this._manifest, "--owner", this._user);
     install.Succeeded.Should().BeTrue(install.Output);
@@ -201,7 +202,7 @@ public class BootServiceEndToEndTests {
 
   [Test]
   [Category("Exception")]
-  [Description("A pool that cannot mount makes mount fail with the reason, without waiting for its limit.")]
+  [Description("A pool that cannot mount makes mount fail with the reason, without waiting for its limit. Only on Linux: Windows has no /etc/fstab.")]
   public void Fstab_GivenAPoolWithoutItsDisks_ThenMountFailsAtOnceWithTheReason() {
     _Sudo(DbMount.Executable, "install-systemd", "--manifest", this._manifest).Succeeded.Should().BeTrue();
     foreach (var member in this._members)
@@ -238,7 +239,7 @@ public class BootServiceEndToEndTests {
 
   [Test]
   [Category("HappyPath")]
-  [Description("The dashboard of a normal user sets up the boot service with the administrator's rights, shows that it runs, and removes it again.")]
+  [Description("The dashboard of a normal user sets up the boot service with the administrator's rights, shows that it runs, and removes it again. Only on Linux: the service is a systemd unit, which Windows does not have.")]
   public void Dashboard_GivenTheRights_ThenItSetsUpTheServiceShowsItAndRemovesIt() {
     this._PretendPkexec("shift\nexec sudo -n \"$@\"\n"); // without --disable-internal-agent
     using var daemon = ManagementDaemon.Start();
@@ -279,7 +280,7 @@ public class BootServiceEndToEndTests {
 
   [Test]
   [Category("Exception")]
-  [Description("Where nobody gives the rights, the dashboard shows the command that does the same, and that command works.")]
+  [Description("Where nobody gives the rights, the dashboard shows the command that does the same, and that command works. Only on Linux: the service is a systemd unit, which Windows does not have.")]
   public void Dashboard_GivenNoRights_ThenItShowsTheCommandAndTheCommandWorks() {
     this._PretendPkexec("exit 127\n");
     using var daemon = ManagementDaemon.Start();

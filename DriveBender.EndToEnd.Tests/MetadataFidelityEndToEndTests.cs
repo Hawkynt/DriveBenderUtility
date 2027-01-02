@@ -231,7 +231,7 @@ public class MetadataFidelityEndToEndTests {
   [Test]
   [Category("Exception")]
   [Platform("Linux")]
-  [Description("Permissions set on a file in the pool are actually kept, rather than reported as set and discarded.")]
+  [Description("Permissions set on a file in the pool are actually kept, rather than reported as set and discarded. Only on Linux: Windows keeps no permission bits.")]
   public void Permissions_GivenAFileIsMadePrivate_ThenItStaysPrivate() {
     // chmod on the mount answered Success and stored nothing, while stat reported a hardcoded 0644.
     // That combination is the dangerous one: a caller that sets a mode and checks it is told twice
@@ -254,7 +254,7 @@ public class MetadataFidelityEndToEndTests {
   [Test]
   [Category("EdgeCase")]
   [Platform("Linux")]
-  [Description("A file's permissions survive a remount and the pool's own duplication of it.")]
+  [Description("A file's permissions survive a remount and the pool's own duplication of it. Only on Linux: Windows keeps no permission bits.")]
   public void Permissions_WhenThePoolCopiesTheFile_ThenTheModeIsCarriedWithIt() {
     using var pool = MountedPool.Create(members: 2, poolDefaults: MountedPool.DuplicatedOnOneDisk);
     var path = pool.PathTo("private.key");
@@ -275,7 +275,7 @@ public class MetadataFidelityEndToEndTests {
   [Test]
   [Category("HappyPath")]
   [Platform("Linux")]
-  [Description("cp -p into the pool preserves mode and modification time, as it does onto any other filesystem.")]
+  [Description("cp -p into the pool preserves mode and modification time, as it does onto any other filesystem. Only on Linux: Windows keeps no permission bits and has no cp.")]
   public void Preserving_GivenCpDashPCopiesIntoThePool_ThenModeAndTimeArriveWithIt() {
     // The tool, not the syscall. `cp -p` chmods, chowns and sets times, and a backup is a great
     // many of exactly this. It also pins the chown behaviour from the other side: preserving

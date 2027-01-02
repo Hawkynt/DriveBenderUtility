@@ -117,11 +117,9 @@ public class BulkCopyEndToEndTests {
 
   [Test]
   [Category("HappyPath")]
-  [Description("The same tree copied by robocopy with eight threads — the Windows copy engine, run concurrently: every file arrives.")]
+  [Description("The same tree copied by robocopy with eight threads — the Windows copy engine, run concurrently: every file arrives. Only on Windows: there is no robocopy elsewhere; the copy folder by folder runs on both.")]
+  [Platform("Win")]
   public void Copy_GivenATreeCopiedByTheWindowsCopyEngineConcurrently_ThenEveryFileArrives() {
-    if (!OperatingSystem.IsWindows())
-      Assert.Ignore("robocopy is the Windows copy engine; the folder-by-folder scenario covers Linux");
-
     using var pool = MountedPool.Create(members: 2, poolDefaults: _REPORTED_SETTINGS);
     var target = pool.PathTo("robocopied");
 
