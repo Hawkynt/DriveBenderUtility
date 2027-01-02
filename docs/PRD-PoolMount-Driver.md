@@ -743,6 +743,7 @@ public interface IPoolFileSystem : IDisposable {
     int  Read(NodeHandle h, Span<byte> buffer, long offset);
     int  Write(NodeHandle h, ReadOnlySpan<byte> data, long offset, WriteMode mode);
     void SetLength(NodeHandle h, long length);
+    void ReserveRoom(NodeHandle h, long offset, long length); // on every copy, or refused (§6.2.1)
     void Flush(NodeHandle h);          // fsync semantics
     void Close(NodeHandle h);
 
@@ -759,6 +760,46 @@ NoSpace, IoError, StaleHandle, …); adapters translate to NTSTATUS / errno.
   Windows and Linux: the code alone tells the user nothing.
 - *Given* an ordinary answer (not found, exists, not empty, access denied, wrong kind, invalid argument, not
   supported), *then* nothing is logged.
+
+#### 6.2.1 Links, reserved room and extended attributes on Linux
+
+**Symbolic links (`FR-SYMLINK`, Should).** A symbolic link is stored as an ordinary file of 1067 bytes in the
+format of Minshall and French, which the SMB clients of Linux (`mfsymlinks`) and macOS use on servers without links:
+`XSym`, the length of the target as four digits, the MD5 of the target as 32 lower-case hexadecimal digits, the
+target; each ended by a line feed, the whole filled up with blanks. So every member holds links, also FAT, a share or
+a cloud store, and duplication, checksums, repair, bin and snapshots treat them as the files they are.
+
+- A file is a link when it has exactly this size, a target of 1 to 1024 bytes, and the MD5 fits. The target is kept
+  byte by byte. A longer one is refused with `ENAMETOOLONG`.
+- A file that a program has open for writing is shown as a file until it is closed, whatever it holds.
+- A link whose content cannot be read is shown as a file, so that it can still be removed.
+- Windows shows the 1067 bytes. Copying, moving and renaming there keep the link.
+- Links that someone made in a member's folder beside the pool are not touched by this: they are followed, as before.
+
+**Hard links (`FR-HARDLINK`, Should; open).** Until two names of the pool can be one file, `link` is refused with
+`EPERM`, the answer of file systems that have none.
+
+**Reserved room (`FR-RESERVE-ROOM`, Should).** `fallocate` without flags takes the room on every reachable copy and
+then grows the file. If one copy has too little room, or growing it would take its disk below its `reserveBytes`, the answer is
+`ENOSPC`, and the file and the room are as before. A member that cannot reserve (FAT, remote) makes it `ENOTSUP`,
+before anything has grown, and the C library then writes the room itself. Holes inside the file count as room it has not got:
+they are held against the free space and `reserveBytes` like growth, and a refusal makes them holes again. A file with holes
+on a member that cannot name them or make them again is refused with `ENOTSUP`. `FALLOC_FL_KEEP_SIZE` is served within the
+file's size; beyond its end, and with every other flag, the answer is `ENOTSUP`. The room belongs to the copies as they
+are now: a file that moves to another disk gets there what it holds.
+
+**Extended attributes (`FR-XATTR`, Should; open).** Not kept yet; setting one answers `ENOTSUP`.
+
+| Requirement | Given | When | Then |
+|---|---|---|---|
+| `FR-SYMLINK` | a folder with 2 copies | `ln -s a b`, then a new mount | `readlink b` gives `a`, and both disks hold the link |
+| `FR-SYMLINK` | a git repository with links | it is cloned into the pool | `git status` is clean |
+| `FR-SYMLINK` | the stored file of a link | it is copied into the pool | it is the link |
+| `FR-HARDLINK` | a file `a` | `ln a b` | `EPERM`, and `a` is unchanged |
+| `FR-RESERVE-ROOM` | room on both disks | `fallocate -l 32M f` | both copies occupy 32 MiB |
+| `FR-RESERVE-ROOM` | room on one of two disks | `fallocate -l` | `ENOSPC`, neither copy has grown or keeps the room |
+| `FR-RESERVE-ROOM` | a file with holes, room for them on one of two disks | `fallocate` of a range inside it | `ENOSPC`, and the holes are holes again |
+| `FR-RESERVE-ROOM` | a file with holes, and less usable room than they need above `reserveBytes` | `fallocate` of a range inside it | `ENOSPC`, and nothing was taken |
 
 ### 6.3 Path → placement resolver (CMP-PLACE)
 Translates a pool-relative path to concrete physical locations and decides where
@@ -1439,7 +1480,7 @@ where it does not reach back far enough and by finer ones for the period not con
 | FR-CONCURRENT | Must | Concurrent handles to the same file behave per platform norms; no cache incoherence (§6.5). |
 | FR-BIGFILE | Must | Files larger than any single free region are still limited to one volume (whole-file model) — if no single volume fits, return `NoSpace` clearly (documented limitation). |
 | FR-NOTIFY | Should | Emit filesystem change notifications so Explorer/`inotify` consumers refresh live (WinFsp notify / FUSE `inval`), for both foreground ops and background moves that alter placement (not the merged name). |
-| FR-LINK | Should | Symlinks supported where the platform + backing store allow (POSIX symlink; Windows reparse). **Hardlinks** and device/FIFO special files: supported best-effort or explicitly reported `NotSupported` — behaviour pinned so `pjdfstest` outcomes are deterministic. |
+| FR-LINK | Should | Symbolic links on Linux on every kind of member, hard links refused with `EPERM` until the pool can hold them (§6.2.1). Device and FIFO files are reported as `NotSupported`, so that `pjdfstest` outcomes are deterministic. |
 | FR-INODE | Must | Each node has a **stable 64-bit file id** for the mount session (consistent `st_ino` / WinFsp index number), preserved across rename and required for hardlink identity; ids survive remount deterministically. |
 | FR-CASE | Must | Case sensitivity follows the mount platform (Windows case-insensitive/‑preserving, Linux case-sensitive). Cross-member **name collisions** (same relative path, distinct files, not primary/shadow) resolve by a deterministic rule (documented) and are surfaced as an integrity issue, never silently shadowing data. |
 | FR-PERMS | Should | Ownership/permissions are **passed through** to the backing store: POSIX uid/gid/mode on Linux, ACLs on NTFS; FUSE `uid`/`gid`/`umask` and `allow_other` mount options supported. Where a backend can't represent perms (FTP/WebDAV/TFTP), a documented default mode is presented and set-perm returns `NotSupported` rather than lying. |

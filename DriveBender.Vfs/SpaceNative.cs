@@ -159,6 +159,85 @@ internal static class SpaceNative {
     return OperatingSystem.IsLinux() && fallocate((int)handle.DangerousGetHandle(), punchHoleKeepSize, offset, length) == 0;
   }
 
+  /// <summary>Takes the room for [offset, offset+length) without changing content or size; false when the filesystem cannot.</summary>
+  public static bool TryReserveRoom(SafeFileHandle handle, long offset, long length) {
+    if (!OperatingSystem.IsLinux())
+      return false;
+
+    const int keepSize = 0x01; // FALLOC_FL_KEEP_SIZE
+    const int interrupted = 4, tooBig = 27, noSpace = 28, notImplemented = 38, notSupported = 95, overQuota = 122;
+    while (fallocate((int)handle.DangerousGetHandle(), keepSize, offset, length) != 0)
+      switch (Marshal.GetLastPInvokeError()) {
+        case interrupted:
+          continue;
+        case notSupported or notImplemented:
+          return false;
+        case noSpace or overQuota or tooBig: // too big for a file of this filesystem: it has no room for it either
+          throw new PoolFsException(PoolFsError.NoSpace, $"No room for {length:N0} more bytes");
+        case var error:
+          throw new PoolFsException(PoolFsError.IoError, $"Reserving room failed: {Marshal.GetPInvokeErrorMessage(error)}");
+      }
+
+    return true;
+  }
+
+  private const ulong _FS_IOC_FIEMAP = 0xC020660B;
+  private const int _FIEMAP_HEADER = 32, _FIEMAP_EXTENT = 56, _FIEMAP_BATCH = 256;
+
+  /// <summary>
+  /// The blocks of [offset, offset+length) the file has no room for, or null when the filesystem does
+  /// not say (tmpfs). Not SEEK_HOLE: that calls room taken but not written a hole too.
+  /// </summary>
+  public static IReadOnlyList<(long Offset, long Length)>? MissingRoom(SafeFileHandle handle, string path, long offset, long length) {
+    if (!OperatingSystem.IsLinux() || _Statx(path) is not { BlockSize: > 0 } statx)
+      return null;
+
+    // a hole is filled in whole blocks, so it is named, and made again, in whole blocks
+    long block = statx.BlockSize;
+    var start = offset / block * block;
+    var end = offset + length > long.MaxValue - block ? long.MaxValue / block * block : (offset + length + block - 1) / block * block;
+
+    var missing = _Unmapped(handle, start, end, sync: false);
+
+    // Before anything inside the file is called a hole, and perhaps made one again, what is still on its
+    // way to the disk has to be there: no filesystem can then have left it out of its answer.
+    return missing is { Count: > 0 } && missing[0].Offset < RandomAccess.GetLength(handle) ? _Unmapped(handle, start, end, sync: true) : missing;
+  }
+
+  private static List<(long Offset, long Length)>? _Unmapped(SafeFileHandle handle, long start, long end, bool sync) {
+    var missing = new List<(long, long)>();
+    var buffer = new byte[_FIEMAP_HEADER + _FIEMAP_BATCH * _FIEMAP_EXTENT];
+    var position = start;
+    while (position < end) {
+      Array.Clear(buffer);
+      BitConverter.TryWriteBytes(buffer.AsSpan(0), position);
+      BitConverter.TryWriteBytes(buffer.AsSpan(8), end - position);
+      BitConverter.TryWriteBytes(buffer.AsSpan(16), sync ? 1u : 0u); // FIEMAP_FLAG_SYNC
+      BitConverter.TryWriteBytes(buffer.AsSpan(24), _FIEMAP_BATCH);
+      if (ioctl((int)handle.DangerousGetHandle(), _FS_IOC_FIEMAP, buffer) != 0)
+        return null;
+
+      var count = BitConverter.ToInt32(buffer, 20);
+      var before = position;
+      for (var i = 0; i < count; ++i) {
+        var extent = _FIEMAP_HEADER + i * _FIEMAP_EXTENT;
+        var from = BitConverter.ToInt64(buffer, extent);
+        if (from > position)
+          missing.Add((position, Math.Min(from, end) - position));
+        position = Math.Max(position, from + BitConverter.ToInt64(buffer, extent + 16));
+      }
+
+      if (count == _FIEMAP_BATCH && position > before)
+        continue;
+
+      if (position < end)
+        missing.Add((position, end - position));
+      break;
+    }
+
+    return missing;
+  }
+
   /// <summary>Bytes the file occupies on disk, or -1 when the platform cannot say.</summary>
   public static long AllocatedBytes(string path) {
     if (OperatingSystem.IsWindows()) {
@@ -222,11 +301,11 @@ internal static class SpaceNative {
 
   #region Linux declarations
 
-  private readonly record struct StatxResult(uint Links, ulong Blocks);
+  private readonly record struct StatxResult(uint BlockSize, uint Links, ulong Blocks);
 
   /// <summary>
   /// statx, not stat: struct stat's layout differs between architectures, statx's is fixed — the
-  /// link count at byte 16, the 512-byte block count at byte 48.
+  /// block size at byte 4, the link count at byte 16, the 512-byte block count at byte 48.
   /// </summary>
   private static StatxResult? _Statx(string path) {
     const int atFdCwd = -100;
@@ -235,7 +314,7 @@ internal static class SpaceNative {
     if (statx(atFdCwd, path, 0, statxNlink | statxBlocks, buffer) != 0)
       return null;
 
-    return new(BitConverter.ToUInt32(buffer, 16), BitConverter.ToUInt64(buffer, 48));
+    return new(BitConverter.ToUInt32(buffer, 4), BitConverter.ToUInt32(buffer, 16), BitConverter.ToUInt64(buffer, 48));
   }
 
   [DllImport("libc", SetLastError = true)]
@@ -243,6 +322,9 @@ internal static class SpaceNative {
 
   [DllImport("libc", SetLastError = true)]
   private static extern int ioctl(int fd, ulong request, int argument);
+
+  [DllImport("libc", SetLastError = true)]
+  private static extern int ioctl(int fd, ulong request, byte[] argument);
 
   [DllImport("libc", SetLastError = true)]
   private static extern int fallocate(int fd, int mode, long offset, long length);

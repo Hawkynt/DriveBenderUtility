@@ -86,6 +86,27 @@ public sealed class FuseAdapter(IPoolFileSystem pool) : IFuseOperations {
     return stat;
   }
 
+  /// <summary>The files programs have open for writing, by handle; see <see cref="_LinkTarget"/>.</summary>
+  private readonly System.Collections.Concurrent.ConcurrentDictionary<NodeHandle, string> _writing = new();
+
+  /// <summary>
+  /// The target when the file at this path is a stored symbolic link. Never while a program writes it:
+  /// the kernel answers every further call on an open file that turns into a link with EIO, and copying
+  /// a stored link into the pool failed that way.
+  /// </summary>
+  private byte[]? _LinkTarget(string path, long length)
+    => length == SymbolicLinkFile.FileLength && !this._writing.Values.Contains(path) ? pool.ReadSymbolicLink(path, length) : null;
+
+  private FuseFileStat _ToStat(string path, FileMeta meta) {
+    var stat = _ToStat(meta);
+    if (meta.IsDirectory || this._LinkTarget(path, meta.Length) is not { } target)
+      return stat;
+
+    stat.st_size = target.Length;
+    stat.st_mode = PosixFileMode.SymbolikLink | PosixFileMode.OwnerAll | PosixFileMode.GroupAll | PosixFileMode.OthersAll;
+    return stat;
+  }
+
   internal static uint NativeUid { get; set; }
   internal static uint NativeGid { get; set; }
 
@@ -95,7 +116,8 @@ public sealed class FuseAdapter(IPoolFileSystem pool) : IFuseOperations {
   public PosixResult GetAttr(ReadOnlyNativeMemory<byte> fileNamePtr, out FuseFileStat stat, ref FuseFileInfo fileInfo) {
     stat = default;
     try {
-      stat = _ToStat(pool.GetAttributes(_ToPoolPath(fileNamePtr)));
+      var path = _ToPoolPath(fileNamePtr);
+      stat = this._ToStat(path, pool.GetAttributes(path));
       return PosixResult.Success;
     } catch (PoolFsException e) {
       return _Translate(e);
@@ -129,12 +151,13 @@ public sealed class FuseAdapter(IPoolFileSystem pool) : IFuseOperations {
   public PosixResult ReadDir(ReadOnlyNativeMemory<byte> fileNamePtr, out IEnumerable<FuseDirEntry> entries, ref FuseFileInfo fileInfo, long offset, FuseReadDirFlags flags) {
     entries = [];
     try {
-      var listing = pool.ReadDirectory(_ToPoolPath(fileNamePtr));
+      var folder = _ToPoolPath(fileNamePtr);
+      var listing = pool.ReadDirectory(folder);
       entries = FuseHelper.DotEntries.Concat(listing.Select(entry => new FuseDirEntry(
         entry.Name,
         0,
         0,
-        _ToStat(new(entry.Length, entry.CreationTimeUtc, entry.LastWriteTimeUtc, entry.Kind == NodeKind.Directory ? FileAttributes.Directory : FileAttributes.Normal)))));
+        this._ToStat(folder.Length == 0 ? entry.Name : $"{folder}/{entry.Name}", new(entry.Length, entry.CreationTimeUtc, entry.LastWriteTimeUtc, entry.Kind == NodeKind.Directory ? FileAttributes.Directory : FileAttributes.Normal))))).ToArray(); // here, not while libfuse walks it: telling links apart reads files
       return PosixResult.Success;
     } catch (PoolFsException e) {
       return _Translate(e);
@@ -150,7 +173,10 @@ public sealed class FuseAdapter(IPoolFileSystem pool) : IFuseOperations {
   public PosixResult Open(ReadOnlyNativeMemory<byte> fileNamePtr, ref FuseFileInfo fileInfo) {
     try {
       var wantsWrite = (fileInfo.flags & PosixOpenFlags.AccessModes) != PosixOpenFlags.Read;
-      var handle = pool.Open(_ToPoolPath(fileNamePtr), wantsWrite ? AccessMode.ReadWrite : AccessMode.Read, ShareMode.Read | ShareMode.Write);
+      var path = _ToPoolPath(fileNamePtr);
+      var handle = pool.Open(path, wantsWrite ? AccessMode.ReadWrite : AccessMode.Read, ShareMode.Read | ShareMode.Write);
+      if (wantsWrite)
+        this._writing[handle] = path;
       if ((fileInfo.flags & PosixOpenFlags.Truncate) != 0)
         pool.SetLength(handle, 0);
 
@@ -165,7 +191,9 @@ public sealed class FuseAdapter(IPoolFileSystem pool) : IFuseOperations {
 
   public PosixResult Create(ReadOnlyNativeMemory<byte> fileNamePtr, int mode, ref FuseFileInfo fileInfo) {
     try {
-      var handle = pool.Create(_ToPoolPath(fileNamePtr), NodeKind.File, CreateFlags.None);
+      var path = _ToPoolPath(fileNamePtr);
+      var handle = pool.Create(path, NodeKind.File, CreateFlags.None);
+      this._writing[handle] = path;
       fileInfo.Context = handle;
       return PosixResult.Success;
     } catch (PoolFsException e) {
@@ -245,6 +273,7 @@ public sealed class FuseAdapter(IPoolFileSystem pool) : IFuseOperations {
     try {
       var handle = this._HandleOf(ref fileInfo);
       if (handle != NodeHandle.Invalid) {
+        this._writing.TryRemove(handle, out _);
         pool.Close(handle);
         fileInfo.Context = null;
       }
@@ -346,12 +375,66 @@ public sealed class FuseAdapter(IPoolFileSystem pool) : IFuseOperations {
     }
   }
 
-  // pass-through semantics not represented by the pool model (FR-LINK: deterministic NotSupported)
-  public PosixResult ReadLink(ReadOnlyNativeMemory<byte> fileNamePtr, NativeMemory<byte> target) => PosixResult.ENOTSUP;
-  public PosixResult Link(ReadOnlyNativeMemory<byte> from, ReadOnlyNativeMemory<byte> to) => PosixResult.ENOTSUP;
-  public PosixResult SymLink(ReadOnlyNativeMemory<byte> from, ReadOnlyNativeMemory<byte> to) => PosixResult.ENOTSUP;
+  public PosixResult ReadLink(ReadOnlyNativeMemory<byte> fileNamePtr, NativeMemory<byte> target) {
+    try {
+      var path = _ToPoolPath(fileNamePtr);
+      if (this._LinkTarget(path, pool.GetAttributes(path).Length) is not { } link)
+        return PosixResult.EINVAL; // what readlink(2) says of a file
+
+      var buffer = target.Span;
+      if (buffer.IsEmpty)
+        return PosixResult.EINVAL;
+
+      var length = Math.Min(link.Length, buffer.Length - 1); // libfuse wants it cut to fit and ended by a zero
+      link.AsSpan(0, length).CopyTo(buffer);
+      buffer[length] = 0;
+      return PosixResult.Success;
+    } catch (PoolFsException e) {
+      return _Translate(e);
+    } catch (Exception e) {
+      return _Unexpected(e);
+    }
+  }
+
+  /// <summary><paramref name="from"/> is the text of the link, not a path of the pool; <paramref name="to"/> is its name.</summary>
+  public PosixResult SymLink(ReadOnlyNativeMemory<byte> from, ReadOnlyNativeMemory<byte> to) {
+    try {
+      var target = from.Span;
+      if (target.Length > SymbolicLinkFile.MaxTargetLength)
+        return PosixResult.ENAMETOOLONG;
+
+      pool.CreateSymbolicLink(_ToPoolPath(to), target);
+      return PosixResult.Success;
+    } catch (PoolFsException e) {
+      return _Translate(e);
+    } catch (Exception e) {
+      return _Unexpected(e);
+    }
+  }
+
+  /// <summary>EPERM is what link(2) answers on a file system without hard links, and what programs fall back on.</summary>
+  public PosixResult Link(ReadOnlyNativeMemory<byte> from, ReadOnlyNativeMemory<byte> to) => PosixResult.EPERM;
+
   public PosixResult IoCtl(ReadOnlyNativeMemory<byte> fileNamePtr, int cmd, nint arg, ref FuseFileInfo fileInfo, FuseIoctlFlags flags, nint data) => PosixResult.ENOTSUP;
-  public PosixResult FAllocate(NativeMemory<byte> fileNamePtr, FuseAllocateMode mode, long offset, long length, ref FuseFileInfo fileInfo) => PosixResult.ENOTSUP;
+
+  public PosixResult FAllocate(NativeMemory<byte> fileNamePtr, FuseAllocateMode mode, long offset, long length, ref FuseFileInfo fileInfo) {
+    try {
+      var handle = this._HandleOf(ref fileInfo);
+      if (handle == NodeHandle.Invalid || (mode & ~FuseAllocateMode.KeepSize) != 0)
+        return PosixResult.ENOTSUP;
+
+      // room past the end of the file would be lost when the file gets its name, so it is not promised
+      if (mode == FuseAllocateMode.KeepSize && offset + length > pool.GetAttributes(_ToPoolPath(fileNamePtr)).Length)
+        return PosixResult.ENOTSUP;
+
+      pool.ReserveRoom(handle, offset, length);
+      return PosixResult.Success;
+    } catch (PoolFsException e) {
+      return _Translate(e);
+    } catch (Exception e) {
+      return _Unexpected(e);
+    }
+  }
 
   /// <summary>
   /// Applies the mode to every copy of the file.

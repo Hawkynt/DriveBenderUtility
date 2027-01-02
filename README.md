@@ -232,6 +232,9 @@ pool and on the member disks, and all users of the machine see the pool, as far 
 `--enable` the command only sets up the service and the `fstab` helper. The service has its own copy of the pool's
 settings: after a change run `install-systemd` again, or press "Set up again" in the dashboard.
 
+A pool on Linux keeps symbolic links, on every kind of member; Windows shows them as files of 1067 bytes. `fallocate`
+takes the room on every copy or is refused. Hard links and extended attributes are not supported yet.
+
 ### 3. Remote & cloud members
 
 Store the secret once (it goes to the OS credential store, never the manifest),

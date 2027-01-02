@@ -588,6 +588,25 @@ public sealed class LocalVolumeIO(Guid memberId, string displayName, string root
   public bool TryPunchHole(string relativePath, bool shadow, long offset, long length)
     => (this.Caps & BackendCaps.Sparse) != 0 && this._Guard(() => SpaceNative.TryPunchHole(this._Resolve(relativePath, shadow), offset, length));
 
+  public bool TryReserveRoom(string relativePath, bool shadow, long offset, long length) => this._Guard(() => {
+    var lease = this._pool.Rent(this._Resolve(relativePath, shadow), writable: true, create: false);
+    try {
+      return SpaceNative.TryReserveRoom(lease.Handle, offset, length);
+    } finally {
+      lease.Release();
+    }
+  });
+
+  public IReadOnlyList<(long Offset, long Length)>? MissingRoom(string relativePath, bool shadow, long offset, long length) => this._Guard(() => {
+    var physical = this._Resolve(relativePath, shadow);
+    var lease = this._pool.Rent(physical, writable: true, create: false);
+    try {
+      return SpaceNative.MissingRoom(lease.Handle, physical, offset, length);
+    } finally {
+      lease.Release();
+    }
+  });
+
   public long AllocatedBytes(string relativePath, bool shadow) => this._Guard(() => SpaceNative.AllocatedBytes(this._Resolve(relativePath, shadow)));
 
   /// <summary>
