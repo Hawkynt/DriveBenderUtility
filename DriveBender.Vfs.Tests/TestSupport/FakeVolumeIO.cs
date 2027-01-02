@@ -34,6 +34,9 @@ public sealed class FakeVolumeIO(Guid memberId, string displayName, string physi
   private sealed class FakeFile {
     /// <summary>Bytes released to the filesystem by punching holes; cleared by any later write.</summary>
     public long HoleBytes;
+
+    /// <summary>Room taken past the end of the content.</summary>
+    public long ReservedBytes;
     public byte[] Current = [];
     public byte[]? Persisted;
     public DateTime CreationTimeUtc = _now;
@@ -87,7 +90,7 @@ public sealed class FakeVolumeIO(Guid memberId, string displayName, string physi
 
   public long BytesTotal => this.Capacity;
 
-  private long _BytesUsedLocked => this._files.Values.Sum(f => (long)f.Current.Length);
+  private long _BytesUsedLocked => this._files.Values.Sum(f => f.Current.Length + f.ReservedBytes);
 
   #region fault injection
 
@@ -304,10 +307,33 @@ public sealed class FakeVolumeIO(Guid memberId, string displayName, string physi
     }
   }
 
+  /// <summary>Whether this storage can take room in advance (FAT and remote ones cannot).</summary>
+  public bool CanReserveRoom { get; set; } = true;
+
+  public bool TryReserveRoom(string relativePath, bool shadow, long offset, long length) {
+    if (!this.CanReserveRoom)
+      return false;
+
+    lock (this._lock) {
+      this._Check(VolumeOp.Truncate);
+      var file = this._files.GetValueOrDefault(PoolPaths.ToPhysical(relativePath, shadow))
+                 ?? throw new PoolFsException(PoolFsError.NotFound, $"File not found: {relativePath}");
+      var more = offset + length - file.Current.Length - file.ReservedBytes;
+      if (more <= 0)
+        return true;
+      if (this._BytesUsedLocked + more > this._capacity)
+        throw new PoolFsException(PoolFsError.NoSpace, $"No room on '{this.DisplayName}'");
+
+      file.ReservedBytes += more;
+      file.LastWriteTimeUtc = DateTime.UtcNow; // as ext4 and btrfs do
+      return true;
+    }
+  }
+
   public long AllocatedBytes(string relativePath, bool shadow) {
     lock (this._lock) {
       var file = this._files.GetValueOrDefault(PoolPaths.ToPhysical(relativePath, shadow));
-      return file == null ? -1 : file.Current.Length - file.HoleBytes;
+      return file == null ? -1 : file.Current.Length + file.ReservedBytes - file.HoleBytes;
     }
   }
 
@@ -385,6 +411,7 @@ public sealed class FakeVolumeIO(Guid memberId, string displayName, string physi
 
       var resized = new byte[length];
       Array.Copy(file.Current, resized, Math.Min(file.Current.Length, length));
+      file.ReservedBytes = Math.Max(0, length <= file.Current.Length ? 0 : file.ReservedBytes - (length - file.Current.Length));
       file.Current = resized;
       file.LastWriteTimeUtc = DateTime.UtcNow;
       this._Changed(file);
@@ -658,7 +685,8 @@ public sealed class FakeVolumeIO(Guid memberId, string displayName, string physi
         if (end > file.Current.Length) {
           var resized = new byte[end];
           Array.Copy(file.Current, resized, file.Current.Length);
-          file.Current = resized;
+          file.ReservedBytes = Math.Max(0, file.ReservedBytes - (resized.Length - file.Current.Length));
+        file.Current = resized;
         }
 
         Array.Copy(buffer, offset, file.Current, this._position, accepted);
@@ -697,6 +725,7 @@ public sealed class FakeVolumeIO(Guid memberId, string displayName, string physi
       lock (owner._lock) {
         var resized = new byte[value];
         Array.Copy(file.Current, resized, Math.Min(file.Current.Length, value));
+        file.ReservedBytes = Math.Max(0, file.ReservedBytes - (resized.Length - file.Current.Length));
         file.Current = resized;
         owner._Changed(file);
       }

@@ -150,6 +150,13 @@ public interface IVolumeIO {
   /// <summary>Releases a range of zeros to the filesystem, keeping content and size; false when this storage cannot.</summary>
   bool TryPunchHole(string relativePath, bool shadow, long offset, long length) => false;
 
+  /// <summary>
+  /// Takes the room for a range of the file, past its end too, and changes neither content nor size.
+  /// False when this storage cannot; <see cref="PoolFsError.NoSpace"/> when there is too little room,
+  /// where part of it may have been taken: <see cref="Truncate"/> to the file's own length gives it back.
+  /// </summary>
+  bool TryReserveRoom(string relativePath, bool shadow, long offset, long length) => false;
+
   /// <summary>Bytes the file actually occupies on the storage, or -1 when unknown.</summary>
   long AllocatedBytes(string relativePath, bool shadow) => -1;
 

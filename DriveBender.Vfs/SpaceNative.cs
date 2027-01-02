@@ -159,6 +159,28 @@ internal static class SpaceNative {
     return OperatingSystem.IsLinux() && fallocate((int)handle.DangerousGetHandle(), punchHoleKeepSize, offset, length) == 0;
   }
 
+  /// <summary>Takes the room for [offset, offset+length) without changing content or size; false when the filesystem cannot.</summary>
+  public static bool TryReserveRoom(SafeFileHandle handle, long offset, long length) {
+    if (!OperatingSystem.IsLinux())
+      return false;
+
+    const int keepSize = 0x01; // FALLOC_FL_KEEP_SIZE
+    const int interrupted = 4, tooBig = 27, noSpace = 28, notImplemented = 38, notSupported = 95, overQuota = 122;
+    while (fallocate((int)handle.DangerousGetHandle(), keepSize, offset, length) != 0)
+      switch (Marshal.GetLastPInvokeError()) {
+        case interrupted:
+          continue;
+        case notSupported or notImplemented:
+          return false;
+        case noSpace or overQuota or tooBig: // too big for a file of this filesystem: it has no room for it either
+          throw new PoolFsException(PoolFsError.NoSpace, $"No room for {length:N0} more bytes");
+        case var error:
+          throw new PoolFsException(PoolFsError.IoError, $"Reserving room failed: {Marshal.GetPInvokeErrorMessage(error)}");
+      }
+
+    return true;
+  }
+
   /// <summary>Bytes the file occupies on disk, or -1 when the platform cannot say.</summary>
   public static long AllocatedBytes(string path) {
     if (OperatingSystem.IsWindows()) {

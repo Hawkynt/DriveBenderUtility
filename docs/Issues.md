@@ -2945,12 +2945,23 @@ required 2 copies of '…' are reachable — refusing to acknowledge (minCopiesB
 had made the second copies, all 40 could be written. On a large pool that takes hours. Not looked into further: whether
 the write should make the missing copy itself, and what a file holds after such a failed overwrite.
 
-### Open: a program that reserves room for a file first has it written in single bytes (Linux)
+### Resolved: a program that reserves room for a file first had it written in single bytes (Linux)
 
-Found while testing the analysis: `File.WriteAllBytes` of .NET, and everything else that calls `posix_fallocate`, asks the
-pool to reserve the size. `FuseAdapter.FAllocate` answers that it cannot, and glibc then writes one byte into every 4 KiB
-(seen with `strace`), each of them an operation on every copy. 1 MiB took 0.07 s to reserve on a RAM disk; on a busy disk
-the copies got about 50 KB/s. Reserving could be answered by growing the file, after the check for free space.
+`File.WriteAllBytes` of .NET, and everything else that calls `posix_fallocate`, asks the pool to reserve the size. The
+pool answered that it cannot, and glibc then wrote one byte into every 4 KiB, each of them an operation on every copy.
+The pool takes the room on every copy now, or refuses for lack of space (`FR-RESERVE-ROOM`, `ReserveRoomTests`,
+`Fallocate_…`). Members that cannot reserve (FAT, remote ones) still get the single bytes.
+
+### Resolved: no symbolic links in a pool on Linux
+
+`ln -s` was refused, so a git checkout lost its links and package managers and build trees failed. Links are kept as
+small files that every kind of member can hold (`FR-SYMLINK`, `SymbolicLinkTests`, `LinuxFileSystemEndToEndTests`).
+
+### Open: no hard links and no extended attributes in a pool on Linux
+
+`ln a b` answers `EPERM` and `setfattr` "not supported". Hard links need one identity for two names where the engine
+knows a file by its path (handles, caches, journal, repair). Extended attributes need callbacks that the library
+LTRData.FuseDotNet 1.0.0.14 declares but leaves empty.
 
 ### Resolved: a rising response time was not part of a disk's trend
 

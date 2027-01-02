@@ -90,6 +90,14 @@ public interface IPoolFileSystem : IDisposable {
   int Read(NodeHandle handle, Span<byte> buffer, long offset);
   int Write(NodeHandle handle, ReadOnlySpan<byte> data, long offset, WriteMode mode);
   void SetLength(NodeHandle handle, long length);
+
+  /// <summary>
+  /// Takes the room for a range on every copy and grows the file to its end, or refuses and leaves
+  /// both as they were: <see cref="PoolFsError.NoSpace"/>, or <see cref="PoolFsError.NotSupported"/>
+  /// where a member cannot promise room (PRD § 6.2.1).
+  /// </summary>
+  void ReserveRoom(NodeHandle handle, long offset, long length)
+    => throw new PoolFsException(PoolFsError.NotSupported, "Room cannot be reserved here");
   void Flush(NodeHandle handle);
 
   /// <summary>

@@ -5112,7 +5112,73 @@ public sealed class PoolFileSystem : IPoolFileSystem {
     }
   }
 
-  private void _SetLength(NodeHandle handle, long length) {
+  /// <summary>
+  /// Not through <see cref="SetLength"/>: a refusal there counts the range as bytes that failed to
+  /// arrive, while a program that is refused room goes on and writes them.
+  /// </summary>
+  public void ReserveRoom(NodeHandle handle, long offset, long length) {
+    if (offset < 0 || length <= 0 || offset > long.MaxValue - length)
+      throw new PoolFsException(PoolFsError.InvalidArgument, "Not a range of a file");
+
+    this._SetLength(handle, offset + length, (offset, length));
+  }
+
+  /// <summary>
+  /// The room on every reachable copy, or on none. A disk that fails is left out as in a write, as long
+  /// as one copy has the room; the healer makes its copy new. The times stay, as the content does: disks
+  /// stamp a file they reserve room for, and a later stamp would pass for an edit.
+  /// </summary>
+  private void _ReserveOnCopies(string path, string dataPath, IReadOnlyList<PhysicalCopy> copies, (long Offset, long Length) room) {
+    var touched = new List<(PhysicalCopy Copy, FileMeta? Before)>();
+    var reserved = 0;
+    PoolFsException? failure = null;
+    try {
+      foreach (var copy in copies) {
+        if (!copy.Volume.IsOnline)
+          continue;
+
+        try {
+          touched.Add((copy, copy.Volume.Stat(dataPath, copy.Shadow)));
+          // asked first: a disk told to find room it has not got may write out everything it holds before it says so
+          // (what the file occupies already may be part of this range, so it is not counted as missing)
+          if (copy.Volume.BytesTotal > 0 && room.Length - Math.Max(0, copy.Volume.AllocatedBytes(dataPath, copy.Shadow)) > copy.Volume.BytesFree)
+            throw new PoolFsException(PoolFsError.NoSpace, $"{copy.Volume.DisplayName} has no room for '{path}' to grow to {room.Offset + room.Length:N0} bytes");
+
+          if (!copy.Volume.TryReserveRoom(dataPath, copy.Shadow, room.Offset, room.Length))
+            throw new PoolFsException(PoolFsError.NotSupported, $"{copy.Volume.DisplayName} cannot reserve room for '{path}'");
+
+          _KeepWriteTime(copy, touched[^1].Before);
+          ++reserved;
+        } catch (PoolFsException e) when (e.Error is PoolFsError.IoError or PoolFsError.Offline) {
+          this._NoteMemberFault(copy.Volume.MemberId);
+          failure = e;
+        }
+      }
+
+      if (reserved == 0)
+        throw failure ?? new PoolFsException(PoolFsError.Offline, $"No copy of '{path}' is reachable");
+    } catch (PoolFsException) {
+      foreach (var (copy, before) in touched)
+        try {
+          if (before is not { } meta)
+            continue;
+
+          copy.Volume.Truncate(dataPath, copy.Shadow, meta.Length); // frees what lies past the end
+          _KeepWriteTime(copy, before);
+        } catch (PoolFsException) {
+          // given back when the file is next cut or removed
+        }
+
+      throw;
+    }
+
+    void _KeepWriteTime(PhysicalCopy copy, FileMeta? before) {
+      if (before is { } meta && (copy.Volume.Caps & BackendCaps.Timestamps) != 0)
+        copy.Volume.SetTimestamps(dataPath, copy.Shadow, null, meta.LastWriteTimeUtc);
+    }
+  }
+
+  private void _SetLength(NodeHandle handle, long length, (long Offset, long Length)? room = null) {
     this._RequireWritable();
     _RefuseWriteToSnapshotHandle(handle);
     var open = this._handles.Get(handle);
@@ -5131,6 +5197,20 @@ public sealed class PoolFileSystem : IPoolFileSystem {
         // after moving to the storage group first, if the landing zone cannot hold that much
         this._RefuseIntoReserve(path, stripe.Finals.Select(f => f.Volume), () => length - stripe.Length);
         this._RehomeIfOutgrown(path, stripe, length);
+        if (room is { } stripeRoom) {
+          this._ReserveOnCopies(path, _StagedNameOf(path), [.. stripe.Finals.Select(f => new PhysicalCopy(f.Volume, f.Shadow))], stripeRoom);
+          length = Math.Max(length, stripe.Length); // reserving inside the file never cuts it
+
+          // the temps grow over their room now, or a later step that is refused would give this one back too
+          foreach (var final in stripe.Finals.Where(f => f.Volume.IsOnline))
+            try {
+              if (final.Volume.Stat(final.Path, final.Shadow) is { } temp && temp.Length < length)
+                _TruncateMember(final, length);
+            } catch (PoolFsException) {
+              this._NoteMemberFault(final.Volume.MemberId); // as above: the session goes on without this disk
+            }
+        }
+
         stripe.SetLength(length, _TruncateMember);
         this._cache.Pages.InvalidatePath(this._poolId, this._DataName(path));
         this._cache.Metadata.InvalidatePath(this._poolId, path);
@@ -5161,6 +5241,13 @@ public sealed class PoolFileSystem : IPoolFileSystem {
         throw new PoolFsException(PoolFsError.NotFound, $"File vanished: {path}");
 
       this._RefuseIntoReserve(path, copies.Select(c => c.Volume), () => length - (copies[0].Volume.Stat(dataPath, copies[0].Shadow)?.Length ?? 0));
+      if (room is { } wanted) {
+        foreach (var copy in copies)
+          WholeFilePublisher.SeparateIfLinked(copy.Volume, dataPath, copy.Shadow); // the room is for this file, not for the one it shares data with
+        this._ReserveOnCopies(path, dataPath, copies, wanted);
+        if (length <= (copies[0].Volume.Stat(dataPath, copies[0].Shadow)?.Length ?? 0))
+          return; // inside the file: nothing it holds has changed
+      }
 
       // Copy engines size a file before filling it, so every copied file passes through here once
       // while still a staging temp — where an intent recovers nothing (the temp is swept after a
