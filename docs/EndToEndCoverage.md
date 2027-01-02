@@ -7,9 +7,9 @@ real filesystem driver and a real browser.
 `.trx` results of the Windows and Linux CI jobs. Do not edit it by hand — a hand-kept matrix
 drifts the moment a test is added or starts failing, and then quietly misleads.
 
-Generated from run: [53237743526](https://github.com/Hawkynt/DriveBenderUtility/actions/runs/53237743526).
+Generated from run: [53257751711](https://github.com/Hawkynt/DriveBenderUtility/actions/runs/53257751711).
 
-273 scenarios — 261 passing on at least one target, 3 failing.
+279 scenarios — 267 passing on at least one target, 0 failing.
 
 | Area | Scenario | What it covers | Windows | Linux |
 | --- | --- | --- | :---: | :---: |
@@ -30,12 +30,12 @@ Generated from run: [53237743526](https://github.com/Hawkynt/DriveBenderUtility/
 | BitRot | `BitRot_GivenTheBaselineWasTakenWhileMounted_ThenRotIsStillRepaired` | A deep health check run while the pool is MOUNTED still leaves a usable baseline, so later rot is repairable. | pass | pass |
 | BitRot | `BitRot_WhenTheDeepHealthCheckRepairs_ThenBothCopiesAreIntactAgain` | A deep health check with --fix repairs the damaged copy from the intact one. | pass | pass |
 | BitRot | `BitRot_WhenTheDeepHealthCheckRuns_ThenTheDamageIsReported` | A deep health check finds silent damage that a shallow one cannot, and reports it. | pass | pass |
-| BootService | `BootService_GivenAnOpenFile_WhenStopped_ThenWhatWasWrittenIsOnTheDisksAndTheMountIsGone` | A service that is stopped, as at every shutdown, writes what it still holds and unmounts, also with a file open. | skipped | pass |
-| BootService | `BootService_GivenAUsersPool_ThenItIsUsedByThatUserAndRemovedWithoutATrace` | A user's pool mounted by the boot service is that user's on the disks too, cannot be mounted twice, and the service leaves nothing behind. | skipped | pass |
-| BootService | `Dashboard_GivenNoRights_ThenItShowsTheCommandAndTheCommandWorks` | Where nobody gives the rights, the dashboard shows the command that does the same, and that command works. | skipped | pass |
-| BootService | `Dashboard_GivenTheRights_ThenItSetsUpTheServiceShowsItAndRemovesIt` | The dashboard of a normal user sets up the boot service with the administrator's rights, shows that it runs, and removes it again. | skipped | pass |
-| BootService | `Fstab_GivenAPoolWithoutItsDisks_ThenMountFailsAtOnceWithTheReason` | A pool that cannot mount makes mount fail with the reason, without waiting for its limit. | skipped | pass |
-| BootService | `Fstab_GivenThePrintedLine_ThenMountAllMountsAndUmountEndsIt` | The line install-systemd prints, put into /etc/fstab, mounts the pool with mount -a; umount ends the process and the files are on the disks. | skipped | pass |
+| BootService | `BootService_GivenAnOpenFile_WhenStopped_ThenWhatWasWrittenIsOnTheDisksAndTheMountIsGone` | A service that is stopped, as at every shutdown, writes what it still holds and unmounts, also with a file open. Only on Linux: the service is a systemd unit, which Windows does not have. | skipped | pass |
+| BootService | `BootService_GivenAUsersPool_ThenItIsUsedByThatUserAndRemovedWithoutATrace` | A user's pool mounted by the boot service is that user's on the disks too, cannot be mounted twice, and the service leaves nothing behind. Only on Linux: the service is a systemd unit, which Windows does not have. | skipped | pass |
+| BootService | `Dashboard_GivenNoRights_ThenItShowsTheCommandAndTheCommandWorks` | Where nobody gives the rights, the dashboard shows the command that does the same, and that command works. Only on Linux: the service is a systemd unit, which Windows does not have. | skipped | pass |
+| BootService | `Dashboard_GivenTheRights_ThenItSetsUpTheServiceShowsItAndRemovesIt` | The dashboard of a normal user sets up the boot service with the administrator's rights, shows that it runs, and removes it again. Only on Linux: the service is a systemd unit, which Windows does not have. | skipped | pass |
+| BootService | `Fstab_GivenAPoolWithoutItsDisks_ThenMountFailsAtOnceWithTheReason` | A pool that cannot mount makes mount fail with the reason, without waiting for its limit. Only on Linux: Windows has no /etc/fstab. | skipped | pass |
+| BootService | `Fstab_GivenThePrintedLine_ThenMountAllMountsAndUmountEndsIt` | The line install-systemd prints, put into /etc/fstab, mounts the pool with mount -a; umount ends the process and the files are on the disks. Only on Linux: Windows has no /etc/fstab. | skipped | pass |
 | Boundary | `Create_GivenManyThreadsRaceForOnePath_ThenExactlyOneFileExistsAndItIsWhole` | Many threads creating the same new path at once: one wins, no exception escapes unexplained, and the file is whole. | pass | pass |
 | Boundary | `Names_GivenLongPathsAndAwkwardNames_ThenTheyRemainAddressableAfterARemount` | A deep tree with long paths and awkward but legal names survives a remount with its content addressable. | pass | pass |
 | Boundary | `Names_GivenTwoPathsDifferingOnlyInCase_ThenNoContentIsLost` | Two names differing only in case: on Windows they are one file, on Linux two, and in neither case does content go missing. | pass | pass |
@@ -222,8 +222,8 @@ Generated from run: [53237743526](https://github.com/Hawkynt/DriveBenderUtility/
 | StorageFailureMatrix | `Removed_GivenTheMemberReturns_ThenThePoolConvergesWithEveryCopyAgreeing(RAM + SD card)` | Given The Member Returns , then The Pool Converges With Every Copy Agreeing(RAM + SD card) | pass | pass |
 | StorageFailureMatrix | `Removed_GivenTheMemberReturns_ThenThePoolConvergesWithEveryCopyAgreeing(SSD + cloud)` | Given The Member Returns , then The Pool Converges With Every Copy Agreeing(SSD + cloud) | pass | pass |
 | StorageFailureMatrix | `Removed_GivenTheMemberReturns_ThenThePoolConvergesWithEveryCopyAgreeing(SSD + HDD)` | Given The Member Returns , then The Pool Converges With Every Copy Agreeing(SSD + HDD) | pass | pass |
-| SuiteRulesTests | `Fault_GivenAFailingStorage_ThenItIsPresentAndNothingOpens` | A storage made to fail is still there, and nothing on it can be opened, listed or created until it is repaired. | **FAIL** | pass |
-| SuiteRulesTests | `Fault_GivenAReadOnlyStorage_ThenItIsReadAndNotWritten` | A storage made read-only answers every read and refuses to create, rename and delete until it is repaired. | **FAIL** | pass |
+| SuiteRulesTests | `Fault_GivenAFailingStorage_ThenItIsPresentAndNothingOpens` | A storage made to fail is still there, and nothing on it can be opened, listed or created until it is repaired. | pass | pass |
+| SuiteRulesTests | `Fault_GivenAReadOnlyStorage_ThenItIsReadAndNotWritten` | A storage made read-only answers every read and refuses to create, rename and delete until it is repaired. | pass | pass |
 | SuiteRulesTests | `Skip_GivenAScenarioOfOneSystem_ThenItsDescriptionSaysWhy` | A scenario that does not run on both systems, or only by hand, says so and why in its description, which this table prints. | pass | pass |
 | SuiteRulesTests | `Skip_GivenTheSources_ThenNoneDependsOnTheSystemAlone` | No scenario skips itself on one system in its code, where the table of scenarios cannot see the reason. | pass | pass |
 | Tamper | `Journal_GivenAStaleIntentNamesALiveFile_ThenRecoveryDoesNotDestroyIt` | A restored backup puts an OLD journal back, holding a completed delete: recovery must not replay it against the file that exists now. | pass | pass |
@@ -233,7 +233,7 @@ Generated from run: [53237743526](https://github.com/Hawkynt/DriveBenderUtility/
 | Tamper | `Journal_GivenItIsRenamedAside_ThenThePoolTreatsItAsAbsentAndCarriesOn` | The journal is renamed out of the way on every member: the pool mounts and writes a fresh one. | pass | pass |
 | Tamper | `Member_GivenAStoredFileIsRenamedBehindThePoolsBack_ThenTheNamespaceAgreesWithTheDisk` | Somebody renames a stored file on a member behind the pool's back: the namespace shows the rename's effect and nothing is silently wrong. | pass | pass |
 | Tamper | `Member_GivenOneGoesReadOnlyAndOneCopySuffices_ThenWritesRouteToTheHealthyMember` | A member goes read-only under a live pool that acks on one copy: writes are routed to the healthy member and the owed duplicate is deferred. | pass | pass |
-| Tamper | `Member_GivenOneGoesReadOnlyAndTwoCopiesAreRequired_ThenTheWriteIsRefusedRatherThanQuietlyLessSafe` | A member goes read-only under a live pool while the ack policy demands two copies: the write is REFUSED rather than acknowledged with less redundancy than promised. | **FAIL** | pass |
+| Tamper | `Member_GivenOneGoesReadOnlyAndTwoCopiesAreRequired_ThenTheWriteIsRefusedRatherThanQuietlyLessSafe` | A member goes read-only under a live pool while the ack policy demands two copies: the write is REFUSED rather than acknowledged with less redundancy than promised. | pass | pass |
 | Tamper | `Read_GivenOneOfTwoCopiesFails_ThenTheOtherServesTheFileWhole` | One of two copies fails every read: the other serves it, whole. | pass | pass |
 | Tamper | `Read_GivenTheOnlyCopysMemberFailsEveryRead_ThenTheAnswerIsWholeOrAnError` | The member holding the only copy fails every read: the answer is the whole file or an error, never something in between. | pass | pass |
 | Tamper | `Sidecars_GivenTheyAreRenamedRatherThanDeleted_ThenNothingIsSilentlyMisread` | Sidecars are RENAMED rather than deleted — the shape a tidy-up or a sync conflict actually takes. | pass | pass |
