@@ -1,4 +1,4 @@
-﻿using System.Diagnostics;
+using System.Diagnostics;
 using System.Text;
 using NUnit.Framework;
 
@@ -127,7 +127,7 @@ public sealed class MountedPool : IDisposable {
         memberPaths.Add(member);
       }
 
-      (target, path, createdDirectory) = _ChooseMountTarget(root);
+      (target, path, createdDirectory) = ChooseMountTarget(root);
     } catch {
       // storage on ANOTHER device is not under the root, so removing the root would leave it there
       foreach (var storage in storagePaths)
@@ -191,16 +191,16 @@ public sealed class MountedPool : IDisposable {
   /// Raising the watermarks is not a workaround for a defect; it configures away a condition of the
   /// host so the scenario tests the drainer rather than the runner.
   /// </summary>
-  public static MountedPool CreateTieredAlwaysLanding() => Create(members: 2, landingZones: 1,
-    poolDefaults: """
-      { "tiers": { "fast": { "highWatermark": "100%", "lowWatermark": "99%" } } }
-      """);
+  public static MountedPool CreateTieredAlwaysLanding() => Create(members: 2, landingZones: 1, poolDefaults: AlwaysLanding);
+
+  /// <summary>The pool defaults of <see cref="CreateTieredAlwaysLanding"/>.</summary>
+  public const string AlwaysLanding = """{ "tiers": { "fast": { "highWatermark": "100%", "lowWatermark": "99%" } } }""";
 
   /// <summary>
   /// Windows mounts at a drive letter (no elevation needed — only installing the driver is);
   /// Linux mounts at an empty directory we own.
   /// </summary>
-  private static (string target, string path, string? createdDirectory) _ChooseMountTarget(string root) {
+  internal static (string target, string path, string? createdDirectory) ChooseMountTarget(string root) {
     if (!OperatingSystem.IsWindows()) {
       var mountpoint = Path.Combine(root, "mnt");
       Directory.CreateDirectory(mountpoint);
@@ -255,15 +255,18 @@ public sealed class MountedPool : IDisposable {
   /// and intermittent exactly as a race between the test and the mount would be. So on Linux the
   /// mountpoint must actually BE a mount before the pool counts as ready.
   /// </summary>
-  private bool _IsUsable() {
+  private bool _IsUsable() => IsMounted(this.MountPath);
+
+  /// <inheritdoc cref="_IsUsable"/>
+  internal static bool IsMounted(string path) {
     try {
-      if (!Directory.Exists(this.MountPath))
+      if (!Directory.Exists(path))
         return false;
 
-      if (!OperatingSystem.IsWindows() && !_IsMountPoint(this.MountPath))
+      if (!OperatingSystem.IsWindows() && !_IsMountPoint(path))
         return false;
 
-      Directory.EnumerateFileSystemEntries(this.MountPath).Take(1).ToArray();
+      Directory.EnumerateFileSystemEntries(path).Take(1).ToArray();
       return true;
     } catch (Exception) {
       return false; // still coming up
@@ -578,27 +581,12 @@ public sealed class MountedPool : IDisposable {
   /// The two are different failures and the engine treats them differently: a member that vanishes
   /// is filtered out of placement by the online probe and costs nothing afterwards, while a member
   /// that answers every request with an error stays in the rotation and has to be routed around one
-  /// failure at a time. That second case is where a pool-wide stall comes from, and only this can
-  /// produce it. Revoking the permission bits on the storage root is the closest a test without root
-  /// can get: the path still exists, so the member is still "online", and every open beneath it
-  /// fails the way a disk with a dead controller does.
+  /// failure at a time. That second case is where a pool-wide stall comes from.
   ///
-  /// Handles the engine already has stay valid — POSIX checks permission at open — so a member is
-  /// most convincingly crippled just after a remount, when nothing is held open.
+  /// Handles the engine already has stay valid, so a member is most convincingly crippled just after
+  /// a remount, when nothing is held open.
   /// </summary>
-  public bool Cripple(int memberIndex) {
-    if (OperatingSystem.IsWindows())
-      return false; // an ACL denial would be the equivalent, and needs a different apparatus
-
-    try {
-      var storage = this.StoragePaths[memberIndex];
-      File.SetUnixFileMode(storage, UnixFileMode.None);
-      this._crippled[memberIndex] = true;
-      return (File.GetUnixFileMode(storage) & UnixFileMode.UserRead) == 0;
-    } catch (Exception) {
-      return false; // a filesystem without permission bits (vfat, say) cannot be crippled this way
-    }
-  }
+  public bool Cripple(int memberIndex) => this._Fault(memberIndex, StorageFault.FailEverything);
 
   /// <summary>
   /// Makes a member READ-ONLY while leaving it perfectly readable — the way a filesystem that hits
@@ -610,26 +598,11 @@ public sealed class MountedPool : IDisposable {
   /// — it looks healthy to anything that only reads, and it is still holding the pool's data, so it
   /// must keep being read from while nothing new is placed on it.
   /// </summary>
-  public bool MakeReadOnly(int memberIndex) {
-    if (OperatingSystem.IsWindows())
-      return false; // a deny-write ACL is the equivalent and needs a different apparatus
+  public bool MakeReadOnly(int memberIndex) => this._Fault(memberIndex, StorageFault.RefuseWrites);
 
-    try {
-      var storage = this.StoragePaths[memberIndex];
-      const UnixFileMode readable = UnixFileMode.UserRead | UnixFileMode.UserExecute
-                                    | UnixFileMode.GroupRead | UnixFileMode.GroupExecute
-                                    | UnixFileMode.OtherRead | UnixFileMode.OtherExecute;
-
-      // the whole tree, not just the root: the engine writes into subfolders it has already opened
-      foreach (var directory in Directory.EnumerateDirectories(storage, "*", SearchOption.AllDirectories))
-        File.SetUnixFileMode(directory, readable);
-
-      File.SetUnixFileMode(storage, readable);
-      this._crippled[memberIndex] = true; // Dispose restores it either way
-      return (File.GetUnixFileMode(storage) & UnixFileMode.UserWrite) == 0;
-    } catch (Exception) {
-      return false; // a filesystem without permission bits (vfat) cannot be made read-only this way
-    }
+  private bool _Fault(int memberIndex, Func<string, bool> fault) {
+    this._crippled[memberIndex] = true; // Dispose repairs it either way
+    return fault(this.StoragePaths[memberIndex]);
   }
 
   /// <summary>Gives a crippled member its permissions back, the way a controller reset would.</summary>
@@ -638,18 +611,9 @@ public sealed class MountedPool : IDisposable {
       return;
 
     try {
-      const UnixFileMode writable = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute
-                                    | UnixFileMode.GroupRead | UnixFileMode.GroupExecute
-                                    | UnixFileMode.OtherRead | UnixFileMode.OtherExecute;
-
-      var storage = this.StoragePaths[memberIndex];
-      File.SetUnixFileMode(storage, writable);
-      // a read-only member had its whole tree stripped, so the whole tree is restored — otherwise
-      // the temp root cannot be removed and every later run inherits the leftovers
-      foreach (var directory in Directory.EnumerateDirectories(storage, "*", SearchOption.AllDirectories))
-        File.SetUnixFileMode(directory, writable);
+      StorageFault.Repair(this.StoragePaths[memberIndex]);
     } catch (Exception) {
-      // best effort; Dispose tries again
+      // best effort; the temp root is then left behind
     }
   }
 

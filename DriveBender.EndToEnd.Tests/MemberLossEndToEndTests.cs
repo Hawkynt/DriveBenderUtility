@@ -283,10 +283,7 @@ public class MemberLossEndToEndTests {
     // a test run beside this one freed 16 MiB during a 24 MiB write, the pool truthfully reported
     // more room afterwards than before, and the old before/after comparison failed 2 runs in 5.
     using var pool = _DuplicatedPool();
-    if (!OperatingSystem.IsWindows())
-      Assert.Ignore("DriveInfo on a FUSE mountpoint path reports the backing filesystem, not the pool");
-
-    var backing = Path.GetPathRoot(pool.Root)!;
+    var backing = StorageDevices.VolumeOf(pool.Root);
     new DriveInfo(pool.MountPath).TotalSize.Should().Be(new DriveInfo(backing).TotalSize,
       "two members on one volume are one volume's worth of room, not two, and not nothing");
     _AssertFreeSpaceTracks(pool, backing, reserved: 0, "freshly mounted");
@@ -341,14 +338,14 @@ public class MemberLossEndToEndTests {
   [Description("Duplication charges twice: storing N bytes with two copies consumes about 2N of the pool's free space.")]
   public void Capacity_GivenDuplicationIsOn_ThenStoringAFileCostsTwiceItsSize() {
     using var pool = _DuplicatedPool();
-    if (!OperatingSystem.IsWindows())
-      Assert.Ignore("DriveInfo on a FUSE mountpoint path reports the backing filesystem, not the pool");
-
     const int size = 32 * 1024 * 1024;
+    PageCache.WriteOut();
     var before = new DriveInfo(pool.MountPath).AvailableFreeSpace;
     File.WriteAllBytes(pool.PathTo("cost.bin"), _Payload(size, 8));
     MountedPool.WaitUntil(() => pool.PhysicalCopies("cost.bin").Count >= 2, TimeSpan.FromMinutes(2));
 
+    // a filesystem may book what was written only when it writes it out (btrfs: every 30 s)
+    PageCache.WriteOut();
     var consumed = before - new DriveInfo(pool.MountPath).AvailableFreeSpace;
 
     // the user's half of the bargain for redundancy: a duplicated pool holds half of what its
@@ -363,15 +360,12 @@ public class MemberLossEndToEndTests {
   [Description("A member pulled mid-write: the pool reports less free space afterwards and never claims the lost disk's capacity.")]
   public void Capacity_GivenAMemberIsPulledMidWrite_ThenTheReportedSpaceNeverCountsTheLostStorage() {
     using var pool = _DuplicatedPool();
-    if (!OperatingSystem.IsWindows())
-      Assert.Ignore("DriveInfo on a FUSE mountpoint path reports the backing filesystem, not the pool");
-
     // Both members live on ONE physical volume here, and FR-STAT counts a shared volume once, so
     // the TOTAL legitimately does not move when one goes away. What must hold regardless is that
     // the pool never reports more free space than the storage actually behind it, including while
     // a disk disappears in the middle of a write. Proving the total shrinks needs each member on
     // its own volume — a VHD or loop device per member — which this fixture does not set up.
-    var backing = new DriveInfo(Path.GetPathRoot(pool.Root)!);
+    var backing = new DriveInfo(StorageDevices.VolumeOf(pool.Root));
 
     using (var stream = new FileStream(pool.PathTo("pulled.bin"), FileMode.Create, FileAccess.Write, FileShare.None, 1 << 16)) {
       for (var chunk = 0; chunk < 24; ++chunk) {

@@ -25,6 +25,16 @@ public static class PageCache {
   [DllImport("libc")]
   private static extern void sync();
 
+  /// <summary>Has the host write out everything it still holds in memory; nothing on Windows.</summary>
+  public static void WriteOut() {
+    try {
+      if (!OperatingSystem.IsWindows())
+        sync();
+    } catch (Exception) {
+      // no libc sync here
+    }
+  }
+
   /// <summary>Whether this platform can evict at all; scenarios that measure a device need it.</summary>
   public static bool CanDrop => !OperatingSystem.IsWindows();
 
@@ -38,11 +48,7 @@ public static class PageCache {
 
     // DONTNEED skips DIRTY pages, so anything still waiting to be written back would survive the
     // eviction and serve the next read out of RAM regardless. One sync settles the whole tree.
-    try {
-      sync();
-    } catch (Exception) {
-      // no libc sync here; the fadvise below is still worth attempting
-    }
+    WriteOut();
 
     var dropped = 0;
     foreach (var file in Directory.EnumerateFiles(directory, "*", SearchOption.AllDirectories))

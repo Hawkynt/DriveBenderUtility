@@ -14,18 +14,13 @@ namespace DivisonM.EndToEnd.Tests;
 [Category("EndToEnd")]
 [Category("Driver")]
 [NonParallelizable]
+[Platform(Include = "Linux", Reason = "these are calls of the Linux kernel; Windows shows a link as a small file")]
 public class LinuxFileSystemEndToEndTests {
 
   private const int _LINK_FILE_BYTES = 1067;
 
   [DllImport("libc", SetLastError = true)]
   private static extern int link(string oldPath, string newPath);
-
-  [SetUp]
-  public void SetUp() {
-    if (!OperatingSystem.IsLinux())
-      Assert.Ignore("Only on Linux: these are calls of the Linux kernel; Windows shows a link as a small file");
-  }
 
   private static (int ExitCode, string Output, string Error) _Run(string folder, string file, params string[] arguments) {
     var start = new ProcessStartInfo(file, arguments) { WorkingDirectory = folder, RedirectStandardOutput = true, RedirectStandardError = true };

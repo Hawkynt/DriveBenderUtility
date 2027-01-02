@@ -16,8 +16,8 @@ namespace DivisonM.EndToEnd.Tests;
 /// unequal disks is that the slow copy is not in the way of the read. Neither claim can be tested,
 /// or falsified, without two devices that actually differ.
 ///
-/// Every scenario here IGNORES itself when the machine has no second device, so this file is inert
-/// on a CI runner and meaningful on a desk.
+/// Where the machine has no second device, the suite makes a small volume (<see cref="TestVolumes"/>) and
+/// the pool's own limit makes it slow; where it may not do that, every scenario here ignores itself.
 /// </summary>
 [TestFixture]
 [Category("EndToEnd")]
@@ -36,8 +36,8 @@ public class HeterogeneousDeviceEndToEndTests {
   }
 
   /// <summary>A fast landing zone in front of slow capacity storage — the deployment tiering is for.</summary>
-  private static MountedPool _TieredAcrossDevices(string slow)
-    => MountedPool.Create(members: 2, landingZones: 1, storageDevices: [null, slow]);
+  private static MountedPool _TieredAcrossDevices(StorageKind slow)
+    => MountedPool.Create(members: 2, landingZones: 1, poolDefaults: MountedPool.AlwaysLanding, storageKinds: [null, slow]);
 
   #region tiering across real devices
 
@@ -123,9 +123,9 @@ public class HeterogeneousDeviceEndToEndTests {
   /// big internal disk, every time — and the scenario would then measure the engine reading from
   /// the fast copy for reasons that have nothing to do with it being fast.
   /// </summary>
-  private static MountedPool _MirrorWithThePrimaryOnTheSlowDisk(string slow, string name, byte[] content) {
+  private static MountedPool _MirrorWithThePrimaryOnTheSlowDisk(StorageKind slow, string name, byte[] content) {
     var pool = MountedPool.Create(members: 2, poolDefaults: MountedPool.DuplicatedOnOneDisk,
-      storageDevices: [null, slow]);
+      storageKinds: [null, slow]);
 
     try {
       pool.Eject(0); // the fast disk is not available to take the primary
@@ -163,7 +163,7 @@ public class HeterogeneousDeviceEndToEndTests {
   [Description("With one copy on a fast disk and one on a slow one, reading the file is not held to the slow disk's pace.")]
   public void Duplication_GivenOneCopyOnEachDevice_ThenReadsAreNotHeldToTheSlowDisksPace() {
     var slow = SlowDevice.RequireSlow();
-    if (!PageCache.CanDrop)
+    if (!PageCache.CanDrop && !SlowDevice.IsLimited)
       Assert.Ignore("Without evicting the host page cache this would measure RAM, not the disks.");
 
     var deviceRate = SlowDevice.ReadBytesPerSecond;
@@ -185,7 +185,8 @@ public class HeterogeneousDeviceEndToEndTests {
         dropped += PageCache.DropTree(storage);
     });
 
-    dropped.Should().BeGreaterThan(0, "with nothing evicted, this scenario cannot tell the disks apart");
+    if (!SlowDevice.IsLimited)
+      dropped.Should().BeGreaterThan(0, "with nothing evicted, this scenario cannot tell the disks apart");
 
     var stopwatch = Stopwatch.StartNew();
     var read = File.ReadAllBytes(pool.PathTo("unequal.bin"));
@@ -207,7 +208,7 @@ public class HeterogeneousDeviceEndToEndTests {
 
   [Test]
   [Category("EdgeCase")]
-  [Description("A member on a real block device reports that device's SMART health into the live snapshot the dashboard reads.")]
+  [Description("A member on a real block device reports that device's SMART health into the live snapshot the dashboard reads. Needs a second real drive that smartctl may read, which no CI machine has.")]
   public void Health_GivenAMemberOnARealDevice_ThenItsSmartStateReachesTheSnapshot() {
     // The whole chain in one go: the engine resolves the member to its physical device, the sampler
     // asks smartctl about it, the parser classifies the answer, and the mount publishes it where the
@@ -273,7 +274,7 @@ public class HeterogeneousDeviceEndToEndTests {
   public void SlowMember_WhenItIsPulledMidWrite_ThenTheWriteFinishesWithoutStalling() {
     var slow = SlowDevice.RequireSlow();
     using var pool = MountedPool.Create(members: 2, poolDefaults: MountedPool.DuplicatedOnOneDisk,
-      storageDevices: [null, slow]);
+      storageKinds: [null, slow]);
 
     const int chunks = 24;
     const int chunkSize = 256 * 1024;
@@ -322,7 +323,7 @@ public class HeterogeneousDeviceEndToEndTests {
 
     // one member, on the small disk: there is nowhere else for the data to go, so the pool has to
     // meet the wall rather than route around it
-    using var pool = MountedPool.Create(members: 1, storageDevices: [slow]);
+    using var pool = MountedPool.Create(members: 1, storageKinds: [slow]);
 
     const int chunkSize = 2 * 1024 * 1024;
     var stored = new Dictionary<string, byte[]>();
@@ -364,7 +365,7 @@ public class HeterogeneousDeviceEndToEndTests {
   public void SlowMember_GivenItComesAndGoesRepeatedly_ThenNothingIsLostAndThePoolStaysResponsive() {
     var slow = SlowDevice.RequireAvailable();
     using var pool = MountedPool.Create(members: 2, poolDefaults: MountedPool.DuplicatedOnOneDisk,
-      storageDevices: [null, slow]);
+      storageKinds: [null, slow]);
 
     const int files = 4;
     var expected = new Dictionary<string, byte[]>();
